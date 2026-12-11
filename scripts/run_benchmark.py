@@ -22,6 +22,39 @@ from knowledge.retriever import DEFAULT_THRESHOLD  # noqa: E402
 from knowledge.vector_store import DEFAULT_DB_PATH, VectorStore, collection_name  # noqa: E402
 
 
+def build_rows(store, queries: list[dict], threshold: float, k: int = 5) -> list[dict]:
+    """Membangun baris hasil benchmark; logika identik dengan versi inline sebelumnya (dapat diuji)."""
+    rows = []
+    for q in queries:
+        hits = store.search(q["query"], k=store.count())
+        docs_ranked: list[tuple[str, float]] = []
+        seen_docs: set[str] = set()
+        for hit in hits:
+            doc_id = hit.metadata["doc_id"]
+            if doc_id not in seen_docs:
+                docs_ranked.append((doc_id, hit.similarity))
+                seen_docs.add(doc_id)
+                if len(docs_ranked) == k:
+                    break
+        exp = set(q["expected_docs"])
+        rank = next((i + 1 for i, (doc_id, _) in enumerate(docs_ranked) if doc_id in exp), None)
+        top_score = hits[0].similarity if hits else 0.0
+        top_doc = docs_ranked[0][0] if docs_ranked else ""
+        rows.append({
+            "id": q["id"], "type": q["type"], "query": q["query"],
+            "top1_doc": top_doc, "top1_section": hits[0].metadata.get("section", "") if hits else "",
+            "top1_score": round(top_score, 4),
+            "top2_score": round(docs_ranked[1][1], 4) if len(docs_ranked) > 1 else "",
+            "expected": ",".join(sorted(exp)), "rank_of_expected": rank or "",
+            "hit@1": int(rank == 1) if exp else "", "hit@3": int(bool(rank and rank <= 3)) if exp else "",
+            "rr": round(1 / rank, 4) if rank else (0 if exp else ""),
+            "retrieved_doc_ids": ";".join(doc_id for doc_id, _ in docs_ranked),
+            "cosine_scores": ";".join(f"{score:.4f}" for _, score in docs_ranked),
+            "is_rejected": top_score < threshold,
+        })
+    return rows
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=DEFAULT_MODEL)
@@ -30,6 +63,7 @@ def main() -> None:
     ap.add_argument("--db-path", default=str(DEFAULT_DB_PATH))
     ap.add_argument("--queries", default=str(ROOT / "data" / "benchmark_queries.json"))
     ap.add_argument("--k", type=int, default=5)
+    ap.add_argument("--tag", default="", help="akhiran nama berkas keluaran (mis. v2) agar laporan lama tidak tertimpa")
     ap.add_argument(
         "--threshold",
         type=float,
@@ -47,34 +81,7 @@ def main() -> None:
         sys.exit(f"Koleksi '{name}' kosong. Jalankan scripts/build_index.py dengan opsi yang sama.")
 
     queries = json.loads(Path(a.queries).read_text(encoding="utf-8"))["queries"]
-    rows = []
-    for q in queries:
-        hits = store.search(q["query"], k=store.count())
-        docs_ranked: list[tuple[str, float]] = []
-        seen_docs: set[str] = set()
-        for hit in hits:
-            doc_id = hit.metadata["doc_id"]
-            if doc_id not in seen_docs:
-                docs_ranked.append((doc_id, hit.similarity))
-                seen_docs.add(doc_id)
-                if len(docs_ranked) == a.k:
-                    break
-        exp = set(q["expected_docs"])
-        rank = next((i + 1 for i, (doc_id, _) in enumerate(docs_ranked) if doc_id in exp), None)
-        top_score = hits[0].similarity if hits else 0.0
-        top_doc = docs_ranked[0][0] if docs_ranked else ""
-        rows.append({
-            "id": q["id"], "type": q["type"], "query": q["query"],
-            "top1_doc": top_doc, "top1_section": hits[0].metadata.get("section", "") if hits else "",
-            "top1_score": round(top_score, 4),
-            "top2_score": round(docs_ranked[1][1], 4) if len(docs_ranked) > 1 else "",
-            "expected": ",".join(sorted(exp)), "rank_of_expected": rank or "",
-            "hit@1": int(rank == 1) if exp else "", "hit@3": int(bool(rank and rank <= 3)) if exp else "",
-            "rr": round(1 / rank, 4) if rank else (0 if exp else ""),
-            "retrieved_doc_ids": ";".join(doc_id for doc_id, _ in docs_ranked),
-            "cosine_scores": ";".join(f"{score:.4f}" for _, score in docs_ranked),
-            "is_rejected": top_score < a.threshold,
-        })
+    rows = build_rows(store, queries, a.threshold, a.k)
 
     in_rows = [r for r in rows if r["type"] != "out_of_domain"]
     ood_rows = [r for r in rows if r["type"] == "out_of_domain"]
@@ -90,8 +97,10 @@ def main() -> None:
         "",
     ]
     lines += ["| Tipe | n | Hit@1 | Hit@3 | MRR | Rata-rata skor top-1 |", "|---|---|---|---|---|---|"]
-    for t in ("synonym", "ambiguous"):
+    for t in ("relevant", "synonym", "ambiguous"):  # "relevant" = kueri literal (opsional, mis. benchmark v2)
         sub = [r for r in rows if r["type"] == t]
+        if not sub:
+            continue
         lines.append(f"| {t} | {len(sub)} | {mean([r['hit@1'] for r in sub]):.2f} | {mean([r['hit@3'] for r in sub]):.2f} | "
                      f"{mean([r['rr'] for r in sub]):.2f} | {mean([r['top1_score'] for r in sub]):.3f} |")
     lines.append(f"| out_of_domain | {len(ood_rows)} | – | – | – | {mean([r['top1_score'] for r in ood_rows]):.3f} |")
@@ -107,7 +116,7 @@ def main() -> None:
         if ood_precision + ood_recall
         else 0.0
     )
-    lines += ["", f"**Hasil holdout dengan ambang dev** — in-domain diterima {tp}/{len(in_rows)}, "
+    lines += ["", f"**Hasil set uji dengan ambang dev** — in-domain diterima {tp}/{len(in_rows)}, "
               f"out-of-domain ditolak {tn}/{len(ood_rows)}.",
               f"Precision penolakan OOD={ood_precision:.3f}, recall={ood_recall:.3f}, F1={ood_f1:.3f}.",
               "", "| ID | Tipe | Kueri | Top-1 | Skor | Ekspektasi | Rank |", "|---|---|---|---|---|---|---|"]
@@ -115,15 +124,16 @@ def main() -> None:
         lines.append(f"| {r['id']} | {r['type']} | {r['query']} | {r['top1_doc']} | {r['top1_score']} | {r['expected'] or '–'} | {r['rank_of_expected'] or '–'} |")
     lines += [
         "",
-        "Catatan: angka OOD dihitung pada set evaluasi holdout. Ukuran set kecil, jadi hasil ini belum membuktikan generalisasi ke kueri produksi.",
+        "Catatan: angka OOD dihitung pada set uji terpisah dari set dev kalibrasi. Ukuran set kecil, jadi hasil ini belum membuktikan generalisasi ke kueri produksi.",
     ]
 
     out = ROOT / "reports"
+    suffix = f"_{a.tag}" if a.tag else ""
     out.mkdir(exist_ok=True)
-    with (out / f"benchmark_{name}.csv").open("w", newline="", encoding="utf-8") as f:
+    with (out / f"benchmark_{name}{suffix}.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
-    (out / f"benchmark_{name}.md").write_text("\n".join(lines), encoding="utf-8")
-    with (out / f"predictions_{name}.csv").open("w", newline="", encoding="utf-8") as f:
+    (out / f"benchmark_{name}{suffix}.md").write_text("\n".join(lines), encoding="utf-8")
+    with (out / f"predictions_{name}{suffix}.csv").open("w", newline="", encoding="utf-8") as f:
         fields = ["query_id", "retrieved_doc_ids", "cosine_scores", "is_rejected"]
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()

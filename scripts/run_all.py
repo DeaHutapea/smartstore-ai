@@ -46,7 +46,7 @@ def summarize(model: str, cw: int, ov: int) -> str:
     md = (ROOT / "reports" / f"benchmark_{name}.md").read_text(encoding="utf-8")
     m = re.search(
         r"Ambang OOD dari kalibrasi data dev terpisah: \*\*([\d.]+)\*\*.*?"
-        r"Hasil holdout dengan ambang dev.*?in-domain diterima (\d+)/(\d+), out-of-domain ditolak (\d+)/(\d+)",
+        r"Hasil (?:holdout|set uji) dengan ambang dev.*?in-domain diterima (\d+)/(\d+), out-of-domain ditolak (\d+)/(\d+)",
         md,
         re.S,
     )
