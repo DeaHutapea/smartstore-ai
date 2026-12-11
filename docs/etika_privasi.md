@@ -45,3 +45,41 @@ teks resmi sebelum masuk laporan final.
 - Jika memakai data marketplace nyata, periksa syarat layanan situs sebelum scraping.
 - Alat bantu AI (mis. Copilot) dipakai sebagai pendamping; setiap anggota
   harus memahami dan mampu menjelaskan kode yang di-commit.
+
+## 7. Batasan Knowledge Base M3
+Bagian ini hanya mencatat fakta tentang keadaan Milestone 3; angka merujuk ke
+`reports/` pada branch `T03`.
+
+**Cakupan fungsi**
+- Sistem hanya melakukan temu balik (retrieval): mengembalikan potongan dokumen
+  dan skor cosine. Belum ada tahap generasi jawaban; itu bagian Milestone 4.
+- Keluaran bukan nasihat hukum. Empat regulasi dalam korpus (UU 8/1999,
+  PP 80/2019, UU 27/2022, Permen Komdigi 8/2025) dicek statusnya pada
+  2026-11-06 melalui peraturan.go.id; perubahan setelah tanggal itu tidak
+  tercermin.
+
+**Sumber dan perubahan kebijakan**
+- Kebijakan marketplace (Tokopedia dan Shopee) berupa snapshot halaman pada
+  2026-11-06 dan dapat berubah. Manifest menandai MKT003 dan MKT008 sebagai
+  snapshot promo dinamis yang perlu diverifikasi.
+- Keputusan tentang pelacakan berkas marketplace di Git (`.gitignore` vs
+  berkas yang tercatat) belum diputuskan tim; izin redistribusi belum
+  dibuktikan.
+
+**Evaluasi**
+- Set uji kecil (16 kueri: 11 in-domain, 5 OOD), sehingga angka tidak dapat
+  diperlakukan sebagai estimasi performa umum.
+- Relevansi dinilai pada tingkat dokumen, bukan pasal atau paragraf; dokumen
+  regulasi panjang sehingga "dokumen benar" belum berarti "bagian benar".
+- Margin ambang OOD tipis: kueri Q02 (in-domain) bernilai 0.8545 terhadap
+  ambang 0.850363 (selisih sekitar 0.004). Ambang hanya valid untuk E5-small
+  dengan chunk 180/36.
+- Konfigurasi dipilih dengan kueri benchmark yang sama dengan evaluasi
+  akhir, jadi hasil bukan holdout murni.
+
+**Data pribadi**
+- Korpus berisi dokumen publik (regulasi resmi dan halaman bantuan
+  marketplace) dan tidak memuat data pribadi pengguna. Pemindaian otomatis
+  sederhana pada `data/processed/` tidak menemukan alamat email atau nomor
+  telepon; ini bukan jaminan, dan pemeriksaan manual tetap diperlukan.
+- Kueri pengguna tidak disimpan oleh pipeline M3.
