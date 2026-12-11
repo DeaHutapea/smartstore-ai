@@ -61,7 +61,7 @@ panjang berdasarkan batas kata. Ablation memakai E5-small pada ukuran
 Pemilihan 180/36 sebagai konfigurasi acuan memberi unit konteks lebih panjang
 dengan overlap 20% untuk menjaga konteks lintas batas. Ia bukan klaim optimum
 universal: hasil benchmark serta perbedaan model dan ukuran chunk harus
-dibaca bersama pada `reports/summary_ablation.md`. Pada benchmark holdout final,
+dibaca bersama pada `reports/summary_ablation.md`. Pada set uji final,
 semua 8 kueri synonym berhasil pada Hit@1 untuk E5 180/36; konfigurasi ini
 dipakai sebagai acuan pelaporan, bukan karena angka tersebut membuktikan
 keunggulan universal. Tokenizer E5-small lokal
@@ -83,7 +83,7 @@ diindeks. Benchmark CSV 24 kueri lama tidak lagi digunakan agar tidak ada
 dua sumber kebenaran. OOD tidak memiliki dokumen relevan dan dievaluasi
 terutama melalui keputusan tolak/terima.
 
-Threshold tidak dicari pada kueri holdout. `scripts/calibrate_threshold.py`
+Threshold tidak dicari pada kueri set uji. `scripts/calibrate_threshold.py`
 memilih threshold dari dataset development terpisah di
 `data/ood_calibration_queries.json` dengan balanced accuracy. Nilai untuk
 E5-small 180/36 adalah 0.850363. Dataset dev hanya 7 kueri per kelas; hasil
@@ -109,7 +109,7 @@ Hasil terbaru disimpan sebagai:
   threshold yang dipilih.
 
 Pada E5-small 180/36, korpus menghasilkan 302 chunk dan threshold dev 0.850363.
-Holdout terdiri dari 11 kueri in-domain dan 5 OOD: 11/11 diterima dan 5/5
+Set uji terdiri dari 11 kueri in-domain dan 5 OOD: 11/11 diterima dan 5/5
 ditolak (precision/recall/F1 penolakan OOD masing-masing 1.00; TP=5, FP=0,
 FN=0, TN=11). Rata-rata cosine top-1 adalah 0.877 untuk synonym, 0.874 untuk
 ambiguous, dan 0.792 untuk OOD. Skor in-domain minimum adalah 0.8545 dan skor
@@ -125,7 +125,7 @@ Shopee; setelah kueri diperjelas dengan "Di Tokopedia", MKT004 berada pada
 peringkat pertama. Ini menunjukkan pentingnya konteks platform pada kueri
 yang membandingkan kebijakan.
 
-Angka holdout tersebut berdasarkan sampel kecil dan tidak membuktikan
+Angka set uji tersebut berdasarkan sampel kecil dan tidak membuktikan
 generalisasi ke trafik produksi. `reports/summary_ablation.md` harus
 diperbarui lewat `scripts/run_all.py` setelah seluruh konfigurasi selesai;
 jangan menyalin angka dari run lama.

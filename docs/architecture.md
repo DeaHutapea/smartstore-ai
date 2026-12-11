@@ -8,10 +8,10 @@ diimplementasikan; status per lapisan ada di tabel bawah.
 flowchart TB
     subgraph L1["1. Data & Document Layer"]
         D1["data/cart_catalog.json"]
-        D2["Korpus kebijakan/SOP marketplace (rencana M3)"]
+        D2["Korpus kebijakan/SOP marketplace (M3)"]
     end
     subgraph L2["2. Knowledge & RAG Layer"]
-        K1["Chunking + Embeddings + ChromaDB (rencana M3)"]
+        K1["Chunking + Embeddings + ChromaDB (M3)"]
     end
     subgraph L3["3. Agent & Tool Layer"]
         A1["Solver: UCS/A* (src/search) dan CSP (src/csp)"]
@@ -31,10 +31,10 @@ flowchart TB
 ```
 
 ## Status per lapisan
-| Lapisan | Status saat ini (Milestone 1-2) | Rencana |
+| Lapisan | Status saat ini (Milestone 1–3) | Rencana |
 |---|---|---|
 | 1. Data & Document | Katalog dummy masih tertanam di kode; pemindahan ke JSON dan loader tervalidasi menjadi kontribusi tahap Rospika berikutnya | Korpus dokumen bisnis, OCR bila diperlukan |
-| 2. Knowledge & RAG | Belum ada | Word-aware chunking, embeddings, ChromaDB (M3) |
+| 2. Knowledge & RAG | Diimplementasikan di M3: chunking berbasis kalimat, embedding E5, ChromaDB persisten, top-k + ambang penolakan OOD; filter metadata (bukan hybrid search penuh); belum ada tahap generasi jawaban (RAG penuh) | Dihubungkan sebagai tool agent (M4) |
 | 3. Agent & Tool | Solver UCS/A* dan CSP (AC-3, MRV, LCV) sebagai fungsi Python | Dibungkus sebagai tool FastMCP; siklus ReAct dengan batas iterasi (M4) |
 | 4. Interface | CLI demo | Gradio dengan streaming dan panel sitasi (M5) |
 | 5. Observability & Guardrails | Unit test pytest | Log terstruktur, evaluasi LLM-as-a-Judge, delimiter `<<<USER_INPUT>>>` |
