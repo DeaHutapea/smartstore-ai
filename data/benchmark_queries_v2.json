@@ -1,0 +1,61 @@
+{
+  "_catatan": "Set uji tambahan v2; ditulis sebelum menjalankan model; tidak dipakai untuk kalibrasi.",
+  "queries": [
+    {
+      "id": "V01",
+      "type": "relevant",
+      "query": "Faktor di luar prediksi yang menyebabkan estimasi pesanan tiba Tokopedia terlambat",
+      "expected_docs": ["MKT001"],
+      "expected_note": "dasar label: bagian Pertanyaan dan Jawaban pada MKT001 (tokopedia_estimasi_pesanan_tiba.md), Q&A pertama yang merinci 4 faktor di luar prediksi penyebab pesanan tiba melebihi estimasi (perpanjangan waktu proses penjual, kendala pengiriman barang berbahaya, proses bea cukai, dan force majeure)."
+    },
+    {
+      "id": "V02",
+      "type": "relevant",
+      "query": "Batas waktu pembeli mengirimkan paket pengembalian barang di Shopee",
+      "expected_docs": ["MKT007"],
+      "expected_note": "dasar label: butir 2 syarat & ketentuan pada MKT007 (Syarat & Ketentuan Pengembalian Barang/Dana Shopee), yang menyatakan pembeli dapat mengirimkan paket dalam waktu 5 (lima) hari kalender sejak mengatur pengembalian barang."
+    },
+    {
+      "id": "V03",
+      "type": "relevant",
+      "query": "Ketentuan Gratis Ongkos Kirim Dilayani Tokopedia untuk dropshipper dan biaya tambahan packing kayu",
+      "expected_docs": ["MKT008"],
+      "expected_note": "dasar label: bagian B (Ketentuan Gratis Ongkos Kirim Dilayani Tokopedia) dan bagian E (Ketentuan Pengiriman) pada MKT008, yang menyatakan layanan tidak termasuk biaya tambahan packing kayu/asuransi serta tidak dapat digunakan oleh pengguna yang bertransaksi sebagai dropshipper."
+    },
+    {
+      "id": "V04",
+      "type": "synonym",
+      "query": "Saya sudah mendapat pengembalian uang dari komplain, tapi barangnya masih di rumah saya, bagaimana cara mengembalikannya ke toko?",
+      "expected_docs": ["MKT002"],
+      "expected_note": "dasar label: bagian Proses Komplain dan Penanganannya pada MKT002 (FAQ Pusat Resolusi Pembeli Tokopedia), Q&A mengenai Pusat Resolusi yang sudah ditutup dengan pengembalian dana namun barang masih berada pada pembeli dan belum dikembalikan ke penjual."
+    },
+    {
+      "id": "V05",
+      "type": "synonym",
+      "query": "Apakah pembeli tetap bisa mengajukan komplain tukar atau tarik uang kembali bila kurir sudah menjemput barang dan paket masih di perjalanan?",
+      "expected_docs": ["MKT005"],
+      "expected_note": "dasar label: Pasal 2 ayat (B)(2) dan Pasal 4 (Pengembalian dalam Perjalanan) pada MKT005 (Kebijakan Pengembalian Barang dan/atau Dana Shopee), yang mengatur permohonan pengembalian setelah pesanan di-pick up kurir hingga sebelum sampai di hub transit terakhir."
+    },
+    {
+      "id": "V06",
+      "type": "out_of_domain",
+      "query": "Bagaimana cara mendaftar dan menghitung tarif iklan berbayar TopAds atau Shopee Ads untuk meningkatkan penjualan toko?",
+      "expected_docs": [],
+      "expected_note": "dasar label: out-of-domain dekat-domain (fitur periklanan penjual marketplace); korpus hanya mencakup kebijakan pengiriman, gratis ongkir, retur/refund, pusat resolusi, dan 4 regulasi umum."
+    },
+    {
+      "id": "V07",
+      "type": "out_of_domain",
+      "query": "Berapa tarif pajak penghasilan PPh final UMKM bagi pedagang online di marketplace dengan omzet di atas 500 juta rupiah?",
+      "expected_docs": [],
+      "expected_note": "dasar label: out-of-domain dekat-domain (perpajakan pedagang e-commerce); 4 dokumen regulasi dalam korpus (REG001–REG004) tidak memuat ketentuan pajak penghasilan UMKM."
+    },
+    {
+      "id": "V08",
+      "type": "out_of_domain",
+      "query": "Berapa hari batas waktu pengajuan pengembalian barang di Lazada Mall dan Blibli untuk kategori elektronik?",
+      "expected_docs": [],
+      "expected_note": "dasar label: out-of-domain dekat-domain (kebijakan retur platform e-commerce lain di luar Tokopedia dan Shopee); korpus marketplace hanya memuat snapshot Tokopedia dan Shopee."
+    }
+  ]
+}
