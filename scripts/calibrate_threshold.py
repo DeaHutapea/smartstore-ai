@@ -14,6 +14,15 @@ from knowledge.embedder import DEFAULT_MODEL, SentenceTransformerEmbedder  # noq
 from knowledge.vector_store import DEFAULT_DB_PATH, VectorStore, collection_name  # noqa: E402
 
 
+def display_path(path: str | Path) -> str:
+    """Path relatif terhadap ROOT bila di dalam repo (portabel, pemisah '/'); jika di luar repo, path absolut."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(ROOT).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
 def select_threshold(in_scores: list[float], ood_scores: list[float]) -> tuple[float, float]:
     if not in_scores or not ood_scores:
         raise ValueError("Data kalibrasi harus memiliki kueri in-domain dan out-of-domain.")
@@ -62,7 +71,7 @@ def main() -> None:
     result = {
         "model": args.model,
         "collection": name,
-        "development_query_file": str(Path(args.queries).relative_to(ROOT)),
+        "development_query_file": display_path(args.queries),
         "in_domain_count": len(in_scores),
         "out_of_domain_count": len(ood_scores),
         "threshold": round(threshold, 6),
