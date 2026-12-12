@@ -1,0 +1,50 @@
+{
+  "_catatan": "Kueri kebijakan tambahan Milestone 4 (Data & Knowledge) untuk menguji cakupan korpus MKT007, MKT003, REG003, kombinasi alat bisnis + RAG, serta penolakan OOD dekat-domain.",
+  "queries": [
+    {
+      "id": "Q_EXT_01",
+      "kategori": "kebijakan_shopee",
+      "platform_filter": "shopee",
+      "pertanyaan": "Berapa hari batas waktu pembeli mengirimkan paket pengembalian barang setelah pengajuan disetujui di Shopee?",
+      "expected_docs": ["MKT007"],
+      "expected_in_domain": true,
+      "alasan": "Menguji ketepatan retrieval potongan MKT007 dengan filter platform shopee."
+    },
+    {
+      "id": "Q_EXT_02",
+      "kategori": "kebijakan_tokopedia",
+      "platform_filter": "tokopedia",
+      "pertanyaan": "Apakah transaksi dropshipper bisa memakai promo Gratis Ongkos Kirim Dilayani Tokopedia dan apakah biaya packing kayu ditanggung?",
+      "expected_docs": ["MKT003"],
+      "expected_in_domain": true,
+      "alasan": "Menguji ketepatan sitasi syarat pengecualian pada dokumen FAQ Gratis Ongkir Tokopedia (MKT003)."
+    },
+    {
+      "id": "Q_EXT_03",
+      "kategori": "regulasi_perlindungan_data",
+      "platform_filter": null,
+      "pertanyaan": "Apa kewajiban pengendali data pribadi apabila terjadi kegagalan perlindungan data pribadi konsumen menurut regulasi yang berlaku?",
+      "expected_docs": ["REG003"],
+      "expected_in_domain": true,
+      "alasan": "Menguji kemampuan agen menarik dokumen regulasi (UU PDP / REG003) dengan sitasi yang valid."
+    },
+    {
+      "id": "Q_EXT_04",
+      "kategori": "multi_langkah_retur_pesanan",
+      "platform_filter": "tokopedia",
+      "pertanyaan": "Tolong cek status pesanan SS-1006, lalu jelaskan syarat pengembalian dana jika barang yang diterima rusak di Tokopedia.",
+      "expected_docs": ["MKT002", "MKT004"],
+      "expected_in_domain": true,
+      "alasan": "Menguji orkestrasi alat MCP status_pesanan (data seed tambahan SS-1006) digabung dengan alat RAG cari_kebijakan."
+    },
+    {
+      "id": "Q_EXT_05",
+      "kategori": "ood_dekat_domain",
+      "platform_filter": null,
+      "pertanyaan": "Berapa persen potongan biaya komisi penjual untuk mengikuti kampanye Flash Sale di Lazada?",
+      "expected_docs": [],
+      "expected_in_domain": false,
+      "alasan": "Menguji guardrail penolakan aman (in_domain=false) untuk platform di luar korpus Tokopedia/Shopee."
+    }
+  ]
+}
