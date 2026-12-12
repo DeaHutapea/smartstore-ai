@@ -30,6 +30,8 @@ ORDERS_SEED = [
     ("SS-1002", "Mouse", "BudiElektronik", 2, "DIPROSES", "Yogyakarta"),
     ("SS-1003", "Keyboard", "MegaStore", 1, "SELESAI", "Surabaya"),
     ("SS-1004", "Laptop", "MegaStore", 1, "DIBATALKAN", "Surabaya"),
+    ("SS-1005", "Laptop", "MegaStore", 1, "DIKIRIM", "Bandung"),
+    ("SS-1006", "Mouse", "TokoAndi", 3, "SELESAI", "Malang"),
 ]
 SIM_NOTE = "Data simulasi untuk tugas, bukan data marketplace nyata."
 
