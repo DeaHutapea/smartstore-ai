@@ -23,14 +23,12 @@ nyata (budget, tenggat pengiriman, gratis ongkir per penjual).
 Lihat [`docs/problem_framing.md`](docs/problem_framing.md) (termasuk
 formulasi formal ruang keadaan Milestone 1), [`docs/peas.md`](docs/peas.md),
 dan [`docs/csp_formulation.md`](docs/csp_formulation.md) (formulasi formal
-CSP Milestone 2) untuk detail lengkap. Laporan gabungan untuk kedua
-milestone tersedia di [`docs/laporan_milestone1_2.md`](docs/laporan_milestone1_2.md).
+CSP Milestone 2) untuk detail lengkap. Berkas laporan milestone tidak disimpan di repositori ini.
 
-> Catatan data: seluruh data penjual/harga pada Milestone 1-2 ini masih
-> data dummy yang dirancang realistis. Data ini bisa diganti dengan data
-> nyata (mis. hasil scraping marketplace) pada Milestone 3 — cukup
-> dinormalisasi ke struktur `Offer` yang sama, tanpa mengubah logika
-> algoritma search/CSP.
+> Catatan data: data penjual/harga untuk M1-M2 (`data/cart_catalog.json`)
+> tetap data simulasi. Milestone 3 menambah korpus dokumen kebijakan
+> (`data/corpus/`) untuk knowledge base; korpus ini tidak mengganti katalog
+> harga dan tidak mengubah logika algoritma search/CSP.
 
 ## Tim & Peran
 
@@ -61,19 +59,30 @@ milestone tersedia di [`docs/laporan_milestone1_2.md`](docs/laporan_milestone1_2
 │   ├── problem_framing.md    # Business problem framing + formulasi formal search
 │   ├── peas.md               # Spesifikasi formal PEAS
 │   ├── csp_formulation.md    # Pemodelan matematis formal CSP (Milestone 2)
-│   └── laporan_milestone1_2.md # Draf laporan Tugas 1 & Tugas 2
+│   ├── corpus_sources.md     # Sumber & status korpus M3
+│   └── template_laporan_evaluasi.md # Template lama (tidak dipakai pipeline M3)
 ├── src/
 │   ├── search/
 │   │   └── price_search.py   # M1: Baseline UCS & A* — harga total termurah
 │   ├── csp/
 │   │   └── cart_solver.py    # M2: CSP solver — optimasi keranjang multi-produk
 │   └── knowledge/
-│       └── catalog_loader.py # Loader + validasi katalog JSON
+│       ├── catalog_loader.py # Loader + validasi katalog JSON
+│       ├── corpus_loader.py  # M3: manifest + pembersihan teks
+│       ├── chunker.py        # M3: chunking berbasis kalimat + overlap
+│       ├── embedder.py       # M3: Sentence-Transformers (E5 / MiniLM)
+│       ├── vector_store.py   # M3: ChromaDB persisten (cosine, metadata)
+│       └── retriever.py      # M3: top-k + ambang penolakan OOD
+├── scripts/                  # M3: build_index, calibrate_threshold, run_benchmark,
+│                             #     run_all, retrieve (CLI), measure_tokens
+├── reports/                  # M3: hasil benchmark, kalibrasi, evaluasi
 ├── tests/
 │   ├── test_price_search.py
 │   ├── test_cart_solver.py
 │   ├── test_cart_edge_cases.py   # Kasus ekstrem (boundary, keranjang kosong, dll.)
-│   └── test_catalog_loader.py
+│   ├── test_catalog_loader.py
+│   ├── test_knowledge_base.py    # M3: korpus, chunker, retriever
+│   └── test_retrieval_tools.py   # M3: filter metadata, metrik, build_rows, CLI
 ├── LICENSE
 ├── pyproject.toml
 └── .gitignore
@@ -134,10 +143,8 @@ uv run python src/csp/cart_solver.py
 uv run pytest -v
 ```
 
-Laporan analisis hasil dan draf format penyerahan ada di
-[`docs/laporan_milestone1_2.md`](docs/laporan_milestone1_2.md). Sebelum
-dikumpulkan, ekspor bagian laporan ke PDF sesuai instruksi tugas dan
-tambahkan tautan tag GitHub setelah tag `v0.2-milestone2` benar-benar dibuat.
+Sebelum dikumpulkan, ekspor laporan ke PDF sesuai instruksi tugas dan
+tambahkan tautan tag GitHub setelah tag milestone benar-benar dibuat.
 Repositori sudah berisi lisensi MIT; pastikan pilihan lisensi tersebut
 disetujui seluruh anggota.
 
@@ -170,9 +177,25 @@ perlu disediakan lokal. Kueri benchmark ada di `data/benchmark_queries.json`,
 dan set kalibrasi terpisah di `data/ood_calibration_queries.json`. Hasil
 benchmark serta evaluasi disimpan di `reports/`.
 
+Coba satu kueri (indeks harus sudah dibangun):
+
+```bash
+uv run python scripts/retrieve.py "cara klaim garansi produk rusak" --k 3
+uv run python scripts/retrieve.py "kebijakan retur" --platform tokopedia
+```
+
+> Catatan: opsi `--platform`/`--category` adalah **filter metadata** pada
+> pencarian vektor, bukan hybrid search penuh (tidak ada komponen leksikal/BM25).
+> Ambang penolakan default (0.850363) hanya valid untuk E5 dengan chunk 180/36.
+
+Berkas lama `data/benchmark_queries.csv`, `data/ground_truth.csv`, dan
+`docs/template_laporan_evaluasi.md` tidak dipakai pipeline M3 (dipertahankan
+apa adanya). Sumber di `data/corpus/marketplace/` dibutuhkan untuk
+membangun ulang indeks dari clone baru.
+
 ## Roadmap Milestone Selanjutnya
-- **Milestone 3 (W07):** Knowledge Base & Vector Search (ChromaDB, RAG) —
-  di sinilah data dummy dapat digantikan data nyata yang dinormalisasi
+- **Milestone 3 (W07):** Knowledge Base & Vector Search (ChromaDB) — implementasi
+  ada di `src/knowledge/` dan `scripts/` (lihat bagian di atas)
 - **Milestone 4 (W11):** Enterprise AI Agent Pipeline (ReAct + Gemini + FastMCP)
 - **Milestone 5 (W13):** Dashboard interaktif Gradio
 - **UAS (W15-16):** Showcase, live demo, laporan teknis final

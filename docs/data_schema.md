@@ -39,6 +39,7 @@ adalah input pelanggan saat `solve_cart(...)` dipanggil.
 - Data tidak memuat data pribadi (hanya nama toko fiktif, harga, kota gudang).
 - Kesimpulan eksperimen hanya berlaku untuk katalog contoh ini.
 
-## Rencana Milestone 3
-Data nyata dinormalisasi ke format JSON yang sama (harga ke ribuan Rupiah,
+## Rencana pengayaan data (belum dikerjakan)
+Catatan: M3 yang sudah ada membangun korpus dokumen kebijakan (lihat README), bukan mengganti katalog ini.
+Jika kelak data nyata dipakai, data dinormalisasi ke format JSON yang sama (harga ke ribuan Rupiah,
 lama kirim ke hari), lalu divalidasi oleh loader sebelum dipakai solver.
