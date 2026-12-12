@@ -12,18 +12,29 @@
 | MKT005–MKT007 | Snapshot kebijakan Shopee | https://help.shopee.co.id/portal/4/category/17638-Kebijakan/418-Kebijakan-Shopee | Snapshot PDF dibuat 2026-11-06; URL kategori tercatat sebagai tautan internal, bukan URL artikel utama |
 | MKT008 | S&K Gratis Ongkir Dilayani Tokopedia | https://www.tokopedia.com/help/article/syarat-dan-ketentuan-gratis-ongkir | URL dari tautan internal PDF; snapshot 2026-11-06, program mungkin historis |
 
-Tiga PDF marketplace tambahan pada salinan kerja tidak tercantum di manifest
-dan tidak masuk indeks. Keputusan ini disengaja sampai provenance, relevansi,
-dan izin penggunaannya ditentukan.
+Tiga PDF marketplace tambahan pada salinan kerja (`tokopedia jaminan berbelanja.pdf`,
+`tokopedia terms.pdf`, dan `tokopedia tiki.pdf`) tidak tercantum di manifest dan
+tidak masuk indeks. Keputusan ini disengaja karena berkas tersebut merupakan
+salinan pindaian tanpa lapisan teks atau belum diverifikasi relevansinya.
 
 ## Kebijakan distribusi
 
-PDF/teks marketplace dan hasil ekstraksi lokal dikecualikan dari Git karena
-izin redistribusinya belum dibuktikan. `.gitignore` mengecualikan
-`data/corpus/marketplace/` dan `data/processed/`. File lokal yang sudah ada
-tidak dihapus; untuk mereproduksi indeks pada clone baru, letakkan sumber yang
-boleh digunakan di struktur folder sesuai manifest dan cocokkan nama file.
-Jangan mengunduh atau menyalin ulang isi tanpa memeriksa ketentuan sumber.
+Pada branch `T03`, delapan berkas sumber marketplace yang terdaftar di
+`data/corpus/corpus_manifest.csv` (`MKT001`–`MKT008`) di dalam `data/corpus/marketplace/`
+serta hasil ekstraksi bersih di `data/processed/` tetap terlacak di Git.
+Langkah ini diambil agar indeks ChromaDB penuh (302 chunk) dapat dibangun ulang
+secara deterministik pada hasil `git clone` baru tanpa menggagalkan pengujian
+otomatis (`pytest`). Aturan pada `.gitignore` untuk folder tersebut hanya
+mencegah berkas baru yang belum terlacak ikut ter-commit secara tidak sengaja.
+
+Penggunaan salinan halaman bantuan Tokopedia dan Shopee di repositori ini
+dibatasi semata-mata untuk keperluan evaluasi akademis non-komersial pada mata
+kuliah *10S3001 Kecerdasan Buatan*. Konten halaman bantuan dan Syarat & Ketentuan
+platform merupakan hak milik masing-masing penyelenggara layanan; izin
+redistribusi publik di luar lingkup tugas kuliah belum diperoleh, sehingga
+pengguna repositori dilarang menyalin ulang atau mendistribusikan korpus ini
+untuk tujuan komersial. Adapun penghentian pelacakan Git (`git rm --cached`)
+terhadap 3 PDF marketplace yang tidak terpakai menunggu persetujuan ketua tim.
 
 File regulasi di `data/corpus/regulations/` merupakan salinan kerja. Portal
 resmi di atas adalah rujukan status dan sumber utama; jika salinan tidak ada,
