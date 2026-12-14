@@ -4884,7 +4884,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "chromadb", specifier = ">=1.0.0" },
-    { name = "fastmcp", specifier = ">=4.2.9" },
+    { name = "fastmcp", specifier = "==4.2.9" },
     { name = "google-genai", specifier = ">=3.9.0" },
     { name = "matplotlib", specifier = ">=3.8.0" },
     { name = "numpy", specifier = ">=1.26.0" },

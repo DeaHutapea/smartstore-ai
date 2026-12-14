@@ -11,7 +11,7 @@ dependencies = [
     "numpy>=1.26.0",
     "pandas>=2.2.0",
     "matplotlib>=3.8.0",
-    "fastmcp>=4.2.9",
+    "fastmcp==4.2.9",
     "google-genai>=3.9.0",
 ]
 
