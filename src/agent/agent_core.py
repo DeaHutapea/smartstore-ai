@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -227,6 +228,7 @@ class AgentResult:
     warnings: list[str]
     refused: bool = False
     stopped_by: str = "final"  # final | max_steps | repeated_calls | refusal
+    retrieved: dict = field(default_factory=dict)  # doc_id -> potongan in_domain (untuk UI)
 
     def format_transcript(self, question: str) -> str:
         out = [f"### Pertanyaan\n{question}\n"]
@@ -256,9 +258,20 @@ class ReActAgent:
         self.llm, self.router = llm, router
         self.max_steps, self.max_repeat = max_steps, max_repeat
 
-    async def run(self, question: str) -> AgentResult:
+    async def run(self, question: str, history: list[dict] | None = None, on_event=None) -> AgentResult:
+        """`history`: giliran sebelumnya [{"role": "user"|"model", "text": ...}] agar dialog multi-turn kontekstual.
+        `on_event(dict)`: callback opsional untuk UI (llm_start, tool_start, tool_done, step); galat di callback diabaikan."""
+        def emit(ev: dict) -> None:
+            if on_event is not None:
+                try:
+                    on_event(ev)
+                except Exception:  # noqa: BLE001 - UI tidak boleh mematikan agen
+                    pass
+
         specs = await self.router.specs()
-        history: list[dict] = [{"role": "user", "text": question}]
+        history = [{"role": m["role"], "text": m["text"], "tool_calls": [], "raw": None}
+                   for m in (history or []) if m.get("role") in ("user", "model") and m.get("text")]
+        history.append({"role": "user", "text": question})
         steps: list[dict] = []
         retrieved: dict[str, dict] = {}   # doc_id -> passage (hanya yang in_domain)
         rag_calls = rag_in_domain = business_ok = 0
@@ -267,6 +280,7 @@ class ReActAgent:
         revised = False
 
         for _ in range(self.max_steps):
+            emit({"type": "llm_start"})
             turn = await self.llm.generate(history, specs)
             history.append({"role": "model", "text": turn.text, "tool_calls": turn.tool_calls, "raw": turn.raw})
 
@@ -279,7 +293,11 @@ class ReActAgent:
                         obs = {"ok": False, "error_code": "REPEATED_CALL",
                                "message": "Panggilan identik sudah diulang. Ubah argumen atau berikan jawaban akhir."}
                     else:
+                        emit({"type": "tool_start", "name": call.name, "args": call.args})
+                        t0 = time.perf_counter()
                         obs = await self.router.call(call.name, call.args)
+                        emit({"type": "tool_done", "name": call.name, "ok": bool(obs.get("ok")),
+                              "error_code": obs.get("error_code"), "ms": int((time.perf_counter() - t0) * 1000)})
                     if call.name == RAG_TOOL_SPEC["name"]:
                         rag_calls += 1
                         if obs.get("ok") and obs.get("in_domain"):
@@ -290,6 +308,7 @@ class ReActAgent:
                         business_ok += 1
                     steps.append({"type": "action", "thought": turn.text.strip(), "name": call.name, "args": call.args,
                                   "observation_summary": _summarize(obs), "ok": bool(obs.get("ok"))})
+                    emit({"type": "step", "step": steps[-1]})
                     history.append({"role": "tool", "name": call.name, "response": obs})
                 if repeat_breaks >= 2:
                     return self._finish(REFUSAL_TEXT if not (rag_in_domain or business_ok) else STEP_LIMIT_TEXT,
@@ -300,6 +319,7 @@ class ReActAgent:
             answer = turn.text.strip()
             if not (rag_in_domain or business_ok):
                 steps.append({"type": "Guardrail", "text": "Tidak ada bukti dari korpus/alat; jawaban ditolak."})
+                emit({"type": "step", "step": steps[-1]})
                 return self._finish(REFUSAL_TEXT, steps, retrieved, [], "refusal", refused=True)
 
             cited = CITATION_RE.findall(answer)
@@ -310,6 +330,7 @@ class ReActAgent:
                 msg = ("Sitasi tidak valid: " + ", ".join(invalid) + ". " if invalid else "Jawaban belum memuat sitasi. ")
                 msg += "Revisi jawaban. Gunakan hanya id dokumen dari hasil cari_kebijakan: " + ", ".join(sorted(retrieved)) + "."
                 steps.append({"type": "Guardrail", "text": msg})
+                emit({"type": "step", "step": steps[-1]})
                 history.append({"role": "user", "text": msg})
                 continue
             warnings: list[str] = []
@@ -329,7 +350,7 @@ class ReActAgent:
         sources = [{"doc_id": c, "title": retrieved[c]["title"], "source_url": retrieved[c]["source_url"]} for c in cited]
         if sources:
             answer += "\n\nSumber:\n" + "\n".join(f"- [{s['doc_id']}] {s['title']} - {s['source_url']}" for s in sources)
-        return AgentResult(answer, steps, sources, warnings, refused, stopped_by)
+        return AgentResult(answer, steps, sources, warnings, refused, stopped_by, dict(retrieved))
 
 
 # ---------------------------------------------------------------------------
@@ -358,8 +379,10 @@ class GeminiLLM:
             flush()
             if m["role"] == "user":
                 contents.append(types.Content(role="user", parts=[types.Part(text=m["text"])]))
-            else:
+            elif m.get("raw") is not None:
                 contents.append(m["raw"])
+            else:  # giliran model dari riwayat percakapan sebelumnya (hanya teks)
+                contents.append(types.Content(role="model", parts=[types.Part(text=m["text"])]))
         flush()
         return contents
 
