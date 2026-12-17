@@ -1,7 +1,7 @@
 {
   "collection": "kb_multilingual_e5_small_c180_o36",
   "model": "intfloat/multilingual-e5-small",
-  "total_chunks": 302,
+  "total_chunks": 306,
   "docs": [
     {
       "doc_id": "REG001",
@@ -98,6 +98,14 @@
       "min_words": 57,
       "max_words": 180,
       "mean_words": 161.8
+    },
+    {
+      "doc_id": "MKT009",
+      "words": 559,
+      "chunks": 4,
+      "min_words": 95,
+      "max_words": 176,
+      "mean_words": 153.8
     }
   ],
   "skipped": []

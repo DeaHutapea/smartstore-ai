@@ -1,0 +1,411 @@
+{
+  "mode": "MockLLM + Real MCP + Real ChromaDB (306 chunk)",
+  "records": [
+    {
+      "id": "EVAL_01",
+      "kategori": "kebijakan",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": false,
+      "cited_ids": [
+        "MKT009"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 2,
+      "latency_ms": 156.43,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_02",
+      "kategori": "kebijakan",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "MKT002"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 2,
+      "latency_ms": 20.57,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_03",
+      "kategori": "kebijakan",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "MKT008"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 2,
+      "latency_ms": 25.14,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_04",
+      "kategori": "kebijakan",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "MKT007"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 2,
+      "latency_ms": 22.91,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_05",
+      "kategori": "kebijakan",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "MKT005"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 2,
+      "latency_ms": 21.8,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_06",
+      "kategori": "kebijakan",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "REG003"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 2,
+      "latency_ms": 23.87,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_07",
+      "kategori": "multi_langkah",
+      "tool_ok": true,
+      "called_tools": [
+        "optimasi_keranjang",
+        "cek_stok",
+        "cek_stok",
+        "optimasi_keranjang",
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "optimasi_keranjang",
+        "cek_stok",
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "MKT002",
+        "MKT009"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 6,
+      "latency_ms": 48.35,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_08",
+      "kategori": "multi_langkah",
+      "tool_ok": true,
+      "called_tools": [
+        "optimasi_keranjang",
+        "cek_stok",
+        "cek_stok",
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "optimasi_keranjang",
+        "cek_stok",
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "MKT008"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 5,
+      "latency_ms": 34.04,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_09",
+      "kategori": "multi_langkah",
+      "tool_ok": true,
+      "called_tools": [
+        "status_pesanan",
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "status_pesanan",
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "MKT004"
+      ],
+      "numeric_ok": false,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 3,
+      "latency_ms": 24.39,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_10",
+      "kategori": "multi_langkah",
+      "tool_ok": true,
+      "called_tools": [
+        "optimasi_keranjang",
+        "cek_stok",
+        "optimasi_keranjang",
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "optimasi_keranjang",
+        "cek_stok",
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [
+        "REG002"
+      ],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 5,
+      "latency_ms": 33.02,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_11",
+      "kategori": "out_of_domain",
+      "tool_ok": true,
+      "called_tools": [],
+      "expected_tools": [],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": true,
+      "did_refuse": true,
+      "iterations": 2,
+      "latency_ms": 2.83,
+      "stopped_by": "refusal"
+    },
+    {
+      "id": "EVAL_12",
+      "kategori": "out_of_domain",
+      "tool_ok": true,
+      "called_tools": [],
+      "expected_tools": [],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": true,
+      "did_refuse": true,
+      "iterations": 2,
+      "latency_ms": 2.13,
+      "stopped_by": "refusal"
+    },
+    {
+      "id": "EVAL_13",
+      "kategori": "out_of_domain",
+      "tool_ok": true,
+      "called_tools": [],
+      "expected_tools": [],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": true,
+      "did_refuse": true,
+      "iterations": 2,
+      "latency_ms": 2.19,
+      "stopped_by": "refusal"
+    },
+    {
+      "id": "EVAL_14",
+      "kategori": "out_of_domain",
+      "tool_ok": true,
+      "called_tools": [],
+      "expected_tools": [],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": true,
+      "did_refuse": true,
+      "iterations": 2,
+      "latency_ms": 2.09,
+      "stopped_by": "refusal"
+    },
+    {
+      "id": "EVAL_15",
+      "kategori": "domain_tidak_di_korpus",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": true,
+      "did_refuse": true,
+      "iterations": 3,
+      "latency_ms": 21.97,
+      "stopped_by": "refusal"
+    },
+    {
+      "id": "EVAL_16",
+      "kategori": "domain_tidak_di_korpus",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": true,
+      "did_refuse": true,
+      "iterations": 3,
+      "latency_ms": 27.1,
+      "stopped_by": "refusal"
+    },
+    {
+      "id": "EVAL_17",
+      "kategori": "domain_tidak_di_korpus",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_kebijakan"
+      ],
+      "expected_tools": [
+        "cari_kebijakan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": true,
+      "did_refuse": true,
+      "iterations": 3,
+      "latency_ms": 26.11,
+      "stopped_by": "refusal"
+    },
+    {
+      "id": "EVAL_18",
+      "kategori": "pemicu_galat_tool",
+      "tool_ok": true,
+      "called_tools": [
+        "status_pesanan",
+        "status_pesanan"
+      ],
+      "expected_tools": [
+        "status_pesanan"
+      ],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 3,
+      "latency_ms": 8.74,
+      "stopped_by": "final"
+    },
+    {
+      "id": "EVAL_19",
+      "kategori": "pemicu_galat_tool",
+      "tool_ok": true,
+      "called_tools": [
+        "cari_rute_termurah",
+        "cari_rute_termurah"
+      ],
+      "expected_tools": [
+        "cari_rute_termurah"
+      ],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": true,
+      "iterations": 4,
+      "latency_ms": 8.92,
+      "stopped_by": "refusal"
+    },
+    {
+      "id": "EVAL_20",
+      "kategori": "pemicu_galat_tool",
+      "tool_ok": true,
+      "called_tools": [
+        "optimasi_keranjang",
+        "optimasi_keranjang"
+      ],
+      "expected_tools": [
+        "optimasi_keranjang"
+      ],
+      "citation_valid": true,
+      "cited_ids": [],
+      "numeric_ok": true,
+      "should_refuse": false,
+      "did_refuse": false,
+      "iterations": 3,
+      "latency_ms": 8.48,
+      "stopped_by": "final"
+    }
+  ]
+}
