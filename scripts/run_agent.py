@@ -40,16 +40,20 @@ def build_retriever():
     return Retriever(store)
 
 
-async def main(questions: dict[str, str], model: str, max_steps: int) -> None:
+async def main(questions: dict[str, str], model: str, max_steps: int, in_memory: bool = False) -> None:
     from agent.agent_core import GeminiLLM, McpToolBackend, RagTool, ReActAgent, ToolRouter
-    from agent.mcp_server import create_server
 
     if not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY"):
         sys.exit("Set GEMINI_API_KEY terlebih dahulu.")
     out_dir = ROOT / "reports" / "agent_traces"
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    async with McpToolBackend(create_server()) as backend:
+    # Bawaan: server MCP dijalankan sebagai subprocess stdio. --in-memory hanya untuk debugging.
+    target = None
+    if in_memory:
+        from agent.mcp_server import create_server
+        target = create_server()
+    async with McpToolBackend(target) as backend:
         agent = ReActAgent(GeminiLLM(model=model), ToolRouter(backend, RagTool(build_retriever())), max_steps=max_steps)
         for name, q in questions.items():
             res = await agent.run(q)
@@ -64,8 +68,9 @@ if __name__ == "__main__":
     ap.add_argument("--scenarios", action="store_true")
     ap.add_argument("--model", default="gemini-2.5-flash")
     ap.add_argument("--max-steps", type=int, default=6)
+    ap.add_argument("--in-memory", action="store_true", help="server MCP in-memory (debug), bukan subprocess stdio")
     a = ap.parse_args()
     qs = SCENARIOS if a.scenarios else {"adhoc": a.question} if a.question else None
     if not qs:
         ap.error("beri pertanyaan atau --scenarios")
-    asyncio.run(main(qs, a.model, a.max_steps))
+    asyncio.run(main(qs, a.model, a.max_steps, a.in_memory))

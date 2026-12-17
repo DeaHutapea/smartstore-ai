@@ -12,11 +12,18 @@ Lapisan:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
+MCP_CALL_TIMEOUT_S = 30.0
+# Galat yang berarti "alat berjalan benar, hasilnya negatif": tetap bukti sah (bukan alasan menolak menjawab).
+EVIDENCE_ERROR_CODES = frozenset({"NOT_FOUND", "INFEASIBLE"})
 CITATION_RE = re.compile(r"\[([A-Z]{2,}\d+)\]")
 REFUSAL_TEXT = (
     "Maaf, saya tidak menemukan informasi yang mendukung jawaban ini pada basis pengetahuan "
@@ -37,9 +44,14 @@ Aturan:
    dalam kurung siku, misalnya [REG001]. Jangan menulis id yang tidak ada pada hasil alat.
 2. Pertanyaan harga/keranjang/rute/stok/status pesanan: gunakan alat bisnis (cari_rute_termurah, optimasi_keranjang,
    cek_stok, status_pesanan). Jangan menebak angka; semua angka harus berasal dari hasil alat.
-3. optimasi_keranjang tidak memeriksa stok. Setelah memilih penjual, periksa stok dengan cek_stok; bila stok 0,
-   panggil ulang optimasi_keranjang dengan `kecualikan` (format 'Produk:Penjual').
-4. Bila alat mengembalikan ok=false, baca `message`, perbaiki argumen, dan coba lagi (maksimal beberapa kali).
+3. optimasi_keranjang SUDAH memeriksa stok dari basis data dan hanya memilih penjual yang stoknya cukup; hasilnya memuat
+   stok penjual terpilih. Jangan memanggil cek_stok lagi untuk penjual terpilih. Gunakan cek_stok hanya bila pengguna
+   menanyakan stok secara khusus. `jumlah` opsional (sejajar dengan `produk`, bawaan 1 unit per produk).
+4. Bila alat mengembalikan ok=false, baca error_code dan `message`:
+   INVALID_ARGUMENT -> perbaiki argumen sesuai pesan lalu coba lagi (maksimal beberapa kali);
+   NOT_FOUND -> data memang tidak ada, sampaikan apa adanya tanpa mengulang;
+   INFEASIBLE -> tidak ada solusi; jangan ulang dengan argumen sama, laporkan alasannya dan tawarkan melonggarkan anggaran/tenggat;
+   INTERNAL_ERROR/TIMEOUT -> boleh coba sekali lagi, lalu sampaikan bahwa alat sedang bermasalah.
 5. Bila cari_kebijakan mengembalikan in_domain=false atau tidak ada bukti, katakan dengan jujur bahwa informasi tidak
    ditemukan. Jangan menjawab dari pengetahuan sendiri.
 6. Data stok/pesanan/harga katalog adalah data simulasi; sebutkan hal ini pada jawaban akhir bila relevan.
@@ -99,6 +111,8 @@ class RagTool:
         if platform is not None and platform not in ("tokopedia", "shopee", "general"):
             return {"ok": False, "error_code": "INVALID_ARGUMENT",
                     "message": "platform harus salah satu dari: tokopedia, shopee, general"}
+        if isinstance(k, float) and k.is_integer():  # LLM sering mengirim 4.0
+            k = int(k)
         if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 8:
             return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": "k harus bilangan bulat 1-8"}
         where = {"platform": platform} if platform else None
@@ -118,12 +132,27 @@ class RagTool:
 # Backend MCP
 # ---------------------------------------------------------------------------
 
-class McpToolBackend:
-    """Klien FastMCP. `target` dapat berupa objek FastMCP (in-memory), path skrip, atau URL."""
+def stdio_transport():
+    """Transport stdio: menjalankan server sebagai subprocess `python -m src.agent.mcp_server` dari akar repositori.
 
-    def __init__(self, target):
-        from fastmcp import Client
-        self._client = Client(target)
+    Memakai interpreter yang sama (sys.executable), jadi di bawah `uv run` subprocess otomatis memakai virtualenv uv.
+    """
+    from fastmcp.client.transports import StdioTransport
+
+    root = Path(__file__).resolve().parents[2]
+    return StdioTransport(command=sys.executable, args=["-m", "src.agent.mcp_server"], cwd=str(root))
+
+
+class McpToolBackend:
+    """Klien FastMCP. `target`: objek FastMCP (in-memory), path skrip, URL, atau transport.
+    Tanpa target, server dijalankan sebagai subprocess stdio (cara produksi, lihat stdio_transport)."""
+
+    def __init__(self, target=None, *, client=None, timeout: float = MCP_CALL_TIMEOUT_S):
+        if client is None:
+            from fastmcp import Client
+            client = Client(target if target is not None else stdio_transport())
+        self._client = client
+        self.timeout = timeout
 
     async def __aenter__(self):
         await self._client.__aenter__()
@@ -134,15 +163,28 @@ class McpToolBackend:
 
     async def list_specs(self) -> list[dict]:
         tools = await self._client.list_tools()
-        return [{"name": t.name, "description": t.description or "", "parameters": t.inputSchema} for t in tools]
+        # FastMCP/MCP SDK v2 memakai input_schema; inputSchema dipertahankan untuk versi lama.
+        return [{"name": t.name, "description": t.description or "",
+                 "parameters": getattr(t, "input_schema", None) or getattr(t, "inputSchema", None) or {"type": "object"}}
+                for t in tools]
 
     async def call(self, name: str, args: dict) -> dict:
-        res = await self._client.call_tool(name, args, raise_on_error=False)
+        try:
+            res = await asyncio.wait_for(self._client.call_tool(name, args, raise_on_error=False), self.timeout)
+        except asyncio.TimeoutError:
+            return {"ok": False, "error_code": "TIMEOUT",
+                    "message": f"Alat '{name}' tidak merespons dalam {self.timeout:g} detik."}
+        except Exception:  # noqa: BLE001 - server mati / koneksi putus; detail tidak dikirim ke model
+            return {"ok": False, "error_code": "TRANSPORT_ERROR", "message": "Koneksi ke server alat gagal."}
         if res.is_error:
-            text = " ".join(getattr(c, "text", "") for c in res.content)
-            return {"ok": False, "error_code": "PROTOCOL_ERROR", "message": text[:300] or "Panggilan alat ditolak"}
+            text = " ".join(getattr(c, "text", "") for c in res.content)[:300]
+            low = text.lower()
+            code = "INVALID_ARGUMENT" if "validation" in low else "UNKNOWN_TOOL" if "unknown tool" in low else "PROTOCOL_ERROR"
+            return {"ok": False, "error_code": code, "message": text or "Panggilan alat ditolak"}
         data = res.structured_content if res.structured_content is not None else res.data
-        return data if isinstance(data, dict) else {"ok": True, "result": data}
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if v is not None}  # buang field kosong dari skema output
+        return {"ok": True, "result": data}
 
 
 class ToolRouter:
@@ -160,6 +202,8 @@ class ToolRouter:
         return specs
 
     async def call(self, name: str, args: dict) -> dict:
+        if not isinstance(args, dict):
+            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": "Argumen alat harus berupa objek JSON (pasangan nama dan nilai)."}
         try:
             if name == RAG_TOOL_SPEC["name"] and self.rag:
                 return self.rag(**args)
@@ -184,6 +228,7 @@ class AgentResult:
     warnings: list[str]
     refused: bool = False
     stopped_by: str = "final"  # final | max_steps | repeated_calls | refusal
+    retrieved: dict = field(default_factory=dict)  # doc_id -> potongan in_domain (untuk UI)
 
     def format_transcript(self, question: str) -> str:
         out = [f"### Pertanyaan\n{question}\n"]
@@ -213,9 +258,20 @@ class ReActAgent:
         self.llm, self.router = llm, router
         self.max_steps, self.max_repeat = max_steps, max_repeat
 
-    async def run(self, question: str) -> AgentResult:
+    async def run(self, question: str, history: list[dict] | None = None, on_event=None) -> AgentResult:
+        """`history`: giliran sebelumnya [{"role": "user"|"model", "text": ...}] agar dialog multi-turn kontekstual.
+        `on_event(dict)`: callback opsional untuk UI (llm_start, tool_start, tool_done, step); galat di callback diabaikan."""
+        def emit(ev: dict) -> None:
+            if on_event is not None:
+                try:
+                    on_event(ev)
+                except Exception:  # noqa: BLE001 - UI tidak boleh mematikan agen
+                    pass
+
         specs = await self.router.specs()
-        history: list[dict] = [{"role": "user", "text": question}]
+        history = [{"role": m["role"], "text": m["text"], "tool_calls": [], "raw": None}
+                   for m in (history or []) if m.get("role") in ("user", "model") and m.get("text")]
+        history.append({"role": "user", "text": question})
         steps: list[dict] = []
         retrieved: dict[str, dict] = {}   # doc_id -> passage (hanya yang in_domain)
         rag_calls = rag_in_domain = business_ok = 0
@@ -224,6 +280,7 @@ class ReActAgent:
         revised = False
 
         for _ in range(self.max_steps):
+            emit({"type": "llm_start"})
             turn = await self.llm.generate(history, specs)
             history.append({"role": "model", "text": turn.text, "tool_calls": turn.tool_calls, "raw": turn.raw})
 
@@ -236,17 +293,22 @@ class ReActAgent:
                         obs = {"ok": False, "error_code": "REPEATED_CALL",
                                "message": "Panggilan identik sudah diulang. Ubah argumen atau berikan jawaban akhir."}
                     else:
+                        emit({"type": "tool_start", "name": call.name, "args": call.args})
+                        t0 = time.perf_counter()
                         obs = await self.router.call(call.name, call.args)
+                        emit({"type": "tool_done", "name": call.name, "ok": bool(obs.get("ok")),
+                              "error_code": obs.get("error_code"), "ms": int((time.perf_counter() - t0) * 1000)})
                     if call.name == RAG_TOOL_SPEC["name"]:
                         rag_calls += 1
                         if obs.get("ok") and obs.get("in_domain"):
                             rag_in_domain += 1
                             for p in obs["passages"]:
                                 retrieved.setdefault(p["doc_id"], p)
-                    elif obs.get("ok"):
+                    elif obs.get("ok") or obs.get("error_code") in EVIDENCE_ERROR_CODES:
                         business_ok += 1
                     steps.append({"type": "action", "thought": turn.text.strip(), "name": call.name, "args": call.args,
                                   "observation_summary": _summarize(obs), "ok": bool(obs.get("ok"))})
+                    emit({"type": "step", "step": steps[-1]})
                     history.append({"role": "tool", "name": call.name, "response": obs})
                 if repeat_breaks >= 2:
                     return self._finish(REFUSAL_TEXT if not (rag_in_domain or business_ok) else STEP_LIMIT_TEXT,
@@ -257,6 +319,7 @@ class ReActAgent:
             answer = turn.text.strip()
             if not (rag_in_domain or business_ok):
                 steps.append({"type": "Guardrail", "text": "Tidak ada bukti dari korpus/alat; jawaban ditolak."})
+                emit({"type": "step", "step": steps[-1]})
                 return self._finish(REFUSAL_TEXT, steps, retrieved, [], "refusal", refused=True)
 
             cited = CITATION_RE.findall(answer)
@@ -267,6 +330,7 @@ class ReActAgent:
                 msg = ("Sitasi tidak valid: " + ", ".join(invalid) + ". " if invalid else "Jawaban belum memuat sitasi. ")
                 msg += "Revisi jawaban. Gunakan hanya id dokumen dari hasil cari_kebijakan: " + ", ".join(sorted(retrieved)) + "."
                 steps.append({"type": "Guardrail", "text": msg})
+                emit({"type": "step", "step": steps[-1]})
                 history.append({"role": "user", "text": msg})
                 continue
             warnings: list[str] = []
@@ -286,7 +350,7 @@ class ReActAgent:
         sources = [{"doc_id": c, "title": retrieved[c]["title"], "source_url": retrieved[c]["source_url"]} for c in cited]
         if sources:
             answer += "\n\nSumber:\n" + "\n".join(f"- [{s['doc_id']}] {s['title']} - {s['source_url']}" for s in sources)
-        return AgentResult(answer, steps, sources, warnings, refused, stopped_by)
+        return AgentResult(answer, steps, sources, warnings, refused, stopped_by, dict(retrieved))
 
 
 # ---------------------------------------------------------------------------
@@ -315,8 +379,10 @@ class GeminiLLM:
             flush()
             if m["role"] == "user":
                 contents.append(types.Content(role="user", parts=[types.Part(text=m["text"])]))
-            else:
+            elif m.get("raw") is not None:
                 contents.append(m["raw"])
+            else:  # giliran model dari riwayat percakapan sebelumnya (hanya teks)
+                contents.append(types.Content(role="model", parts=[types.Part(text=m["text"])]))
         flush()
         return contents
 

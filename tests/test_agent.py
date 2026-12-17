@@ -30,9 +30,11 @@ def test_route_invalid_city(city):
 def test_cart_optimal_and_exclude():
     base = bt.optimize_cart(["Laptop", "Mouse"], 5000, 5)
     assert base["status"] == "optimal"
-    other = bt.optimize_cart(["Laptop", "Mouse"], 5000, 5, exclude=["Laptop:" + base["assignment"]["Laptop"]["seller"]])
-    assert other["assignment"]["Laptop"]["seller"] != base["assignment"]["Laptop"]["seller"]
-    assert other["total_cost_ribu"] >= base["total_cost_ribu"]
+    laptop = lambda r: next(x for x in r["penjual_terpilih"] if x["produk"] == "Laptop")["penjual"]  # noqa: E731
+    other = bt.optimize_cart(["Laptop", "Mouse"], 5000, 5, exclude=["Laptop:" + laptop(base)])
+    assert laptop(other) != laptop(base)
+    assert other["total_ribu"] >= base["total_ribu"]
+    assert base["subtotal_ribu"] + base["ongkir_ribu"] == base["total_ribu"]
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -51,9 +53,10 @@ def test_cart_invalid_arguments(kwargs):
         bt.optimize_cart(**kwargs)
 
 
-def test_cart_infeasible_is_structured_not_exception():
-    r = bt.optimize_cart(["Laptop"], 1, 1)
-    assert r["status"] == "infeasible" and r["reason"]
+def test_cart_infeasible_raises_structured_error_with_reason():
+    with pytest.raises(bt.ToolInfeasibleError) as e:
+        bt.optimize_cart(["Laptop"], 1, 1)
+    assert e.value.code == "INFEASIBLE" and str(e.value)
 
 
 def test_stock_and_orders():
@@ -62,7 +65,9 @@ def test_stock_and_orders():
     assert laptop["GadgetPro"] == 0 and laptop["TokoAndi"] > 0
     assert len(db.check_stock("Laptop", "TokoAndi")["items"]) == 1
     assert db.order_status("ss-1001")["status"] == "DIKIRIM"
-    assert db.order_status("SS-9999")["found"] is False
+    with pytest.raises(bt.ToolNotFoundError) as nf:
+        db.order_status("SS-9999")
+    assert nf.value.code == "NOT_FOUND"
     for bad in ["1001", "SS-1", "SS-1001; DROP TABLE orders", None]:
         with pytest.raises(bt.ToolInputError):
             db.order_status(bad)
@@ -88,7 +93,8 @@ def test_mcp_tools_listed_and_errors_are_structured():
     names, ok, bad, wrong_type = asyncio.run(go())
     assert names == {"cari_rute_termurah", "optimasi_keranjang", "cek_stok", "status_pesanan"}
     assert ok.structured_content["ok"] is True
-    assert bad.structured_content["ok"] is False and bad.structured_content["error_code"] == "INVALID_ARGUMENT"
+    # "xx" melanggar pattern pada skema, jadi ditolak di tingkat protokol (is_error) sebelum fungsi alat berjalan.
+    assert bad.is_error or (bad.structured_content["ok"] is False and bad.structured_content["error_code"] == "INVALID_ARGUMENT")
     assert wrong_type.is_error or wrong_type.structured_content.get("ok") is False  # ditolak skema atau validasi
 
 
@@ -141,9 +147,10 @@ class LocalBackend:
             if name == "cari_rute_termurah":
                 return {"ok": True, **bt.search_cheapest_route(args["kota_tujuan"])}
             if name == "optimasi_keranjang":
-                return {"ok": True, **bt.optimize_cart(args["produk"], args["anggaran_ribu"], args["tenggat_hari"], args.get("kecualikan"))}
-        except bt.ToolInputError as e:
-            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": str(e)}
+                return {"ok": True, **self.db.optimize_cart(args["produk"], args["anggaran_ribu"], args["tenggat_hari"],
+                                                           args.get("kecualikan"), args.get("jumlah"))}
+        except bt.ToolError as e:
+            return {"ok": False, "error_code": e.code, "message": str(e)}
 
 
 def make_agent(script, in_domain=True, **kw):
