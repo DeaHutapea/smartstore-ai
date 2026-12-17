@@ -66,7 +66,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("question", nargs="?")
     ap.add_argument("--scenarios", action="store_true")
-    ap.add_argument("--model", default="gemini-2.5-flash")
+    ap.add_argument("--model", default="gemini-3.5-flash-lite")
     ap.add_argument("--max-steps", type=int, default=6)
     ap.add_argument("--in-memory", action="store_true", help="server MCP in-memory (debug), bukan subprocess stdio")
     a = ap.parse_args()
