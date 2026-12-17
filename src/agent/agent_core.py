@@ -358,7 +358,7 @@ class ReActAgent:
 # ---------------------------------------------------------------------------
 
 class GeminiLLM:
-    def __init__(self, api_key: str | None = None, model: str = "gemini-2.5-flash", temperature: float = 0.1):
+    def __init__(self, api_key: str | None = None, model: str = "gemini-3.5-flash-lite", temperature: float = 0.1):
         from google import genai
         self._genai = genai
         self.client = genai.Client(api_key=api_key) if api_key else genai.Client()
