@@ -4,7 +4,7 @@
 ![Package manager](https://img.shields.io/badge/package%20manager-uv-purple)
 ![Tests](https://img.shields.io/badge/tests-pytest-green)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
-![Milestone](https://img.shields.io/badge/milestone-1--3%20implementasi-yellow)
+![Milestone](https://img.shields.io/badge/milestone-1--5%20implementasi-brightgreen)
 
 Proyek Akhir mata kuliah **10S3001 - Kecerdasan Buatan**, Program Studi
 Sarjana Sistem Informasi, Institut Teknologi Del (Semester Gasal 2026/2027).
@@ -50,6 +50,7 @@ CSP Milestone 2) untuk detail lengkap. Berkas laporan milestone tidak disimpan d
 
 ```
 .
+├── app.py                    # M5: Dashboard web interaktif Gradio (streaming, trace, sumber, status MCP)
 ├── data/
 │   └── cart_catalog.json     # Katalog penjual (data simulasi) format JSON
 ├── docs/
@@ -66,15 +67,19 @@ CSP Milestone 2) untuk detail lengkap. Berkas laporan milestone tidak disimpan d
 │   │   └── price_search.py   # M1: Baseline UCS & A* — harga total termurah
 │   ├── csp/
 │   │   └── cart_solver.py    # M2: CSP solver — optimasi keranjang multi-produk
-│   └── knowledge/
-│       ├── catalog_loader.py # Loader + validasi katalog JSON
-│       ├── corpus_loader.py  # M3: manifest + pembersihan teks
-│       ├── chunker.py        # M3: chunking berbasis kalimat + overlap
-│       ├── embedder.py       # M3: Sentence-Transformers (E5 / MiniLM)
-│       ├── vector_store.py   # M3: ChromaDB persisten (cosine, metadata)
-│       └── retriever.py      # M3: top-k + ambang penolakan OOD
-├── scripts/                  # M3: build_index, calibrate_threshold, run_benchmark,
-│                             #     run_all, retrieve (CLI), measure_tokens
+│   ├── knowledge/
+│   │   ├── catalog_loader.py # Loader + validasi katalog JSON
+│   │   ├── corpus_loader.py  # M3: manifest + pembersihan teks
+│   │   ├── chunker.py        # M3: chunking berbasis kalimat + overlap
+│   │   ├── embedder.py       # M3: Sentence-Transformers (E5 / MiniLM)
+│   │   ├── vector_store.py   # M3: ChromaDB persisten (cosine, metadata)
+│   │   └── retriever.py      # M3: top-k + ambang penolakan OOD
+│   └── agent/
+│       ├── business_tools.py # M4: alat bisnis + validasi argumen + SQLite simulasi
+│       ├── mcp_server.py     # M4: server FastMCP (4 alat bisnis)
+│       └── agent_core.py     # M4: ReActAgent, ToolRouter, GeminiLLM, guardrail sitasi
+├── scripts/                  # M3-M4: build_index, calibrate_threshold, run_benchmark,
+│                             #        run_all, retrieve, measure_tokens, run_agent, mcp_smoke
 ├── reports/                  # M3: hasil benchmark, kalibrasi, evaluasi
 ├── tests/
 │   ├── test_price_search.py
@@ -82,7 +87,11 @@ CSP Milestone 2) untuk detail lengkap. Berkas laporan milestone tidak disimpan d
 │   ├── test_cart_edge_cases.py   # Kasus ekstrem (boundary, keranjang kosong, dll.)
 │   ├── test_catalog_loader.py
 │   ├── test_knowledge_base.py    # M3: korpus, chunker, retriever
-│   └── test_retrieval_tools.py   # M3: filter metadata, metrik, build_rows, CLI
+│   ├── test_retrieval_tools.py   # M3: filter metadata, metrik, build_rows, CLI
+│   ├── test_agent.py             # M4: ReAct loop, ToolRouter, sitasi, penolakan
+│   ├── test_agent_security.py    # M4: uji ketahanan & injeksi
+│   ├── test_mcp_hardening.py     # M4: skema ketat, stok di CSP, kode galat MCP
+│   └── test_app.py               # M5: logika dashboard Gradio, streaming, multi-turn
 ├── LICENSE
 ├── pyproject.toml
 └── .gitignore
@@ -125,6 +134,18 @@ dataset marketplace eksternal.
       dikunjungi saat ukuran keranjang bertambah
 - [x] Unit test termasuk kasus ekstrem (budget sangat kecil, deadline
       sangat ketat → infeasible) serta perbandingan dengan brute-force
+
+### Milestone 3 — Knowledge Base & Vector Semantic Search
+- [x] Kurasi korpus 12 dokumen + pembersihan teks + chunking 180/36 (302 chunk)
+- [x] Indeks ChromaDB persisten (E5-small) + ambang penolakan OOD (`0.850363`)
+
+### Milestone 4 — Enterprise AI Agent Pipeline
+- [x] Server FastMCP (`src/agent/mcp_server.py`) untuk 4 alat bisnis + validasi ketat
+- [x] Agen ReAct (`src/agent/agent_core.py`) dengan `GeminiLLM`, `cari_kebijakan`, guardrail sitasi, dan penolakan OOD
+
+### Milestone 5 — Purwarupa Web Gradio & Integrasi Sistem
+- [x] Dashboard web interaktif (`app.py`) dengan `gr.Blocks` & `gr.Chatbot`
+- [x] Streaming jawaban terverifikasi guardrail, accordion jejak ReAct (`<details>`), panel Sumber Rujukan, status alat MCP, dan sesi multi-turn
 
 
 ## Cara Menjalankan (Astral `uv`)
@@ -193,9 +214,64 @@ Berkas lama `data/benchmark_queries.csv`, `data/ground_truth.csv`, dan
 apa adanya). Sumber di `data/corpus/marketplace/` dibutuhkan untuk
 membangun ulang indeks dari clone baru.
 
+## Milestone 4 — Enterprise AI Agent Pipeline (ReAct + Gemini + FastMCP)
+
+Agen ReAct (`src/agent/agent_core.py`) menghubungkan `GeminiLLM` (`google-genai`),
+alat lokal `cari_kebijakan` (ChromaDB M3), dan 4 alat bisnis melalui server
+FastMCP (`src/agent/mcp_server.py`: `cari_rute_termurah`, `optimasi_keranjang`,
+`cek_stok`, `status_pesanan`).
+
+```bash
+# Bangun indeks M3 terlebih dahulu (jika belum ada)
+uv run python scripts/build_index.py
+
+# Uji smoke MCP server
+uv run python scripts/mcp_smoke.py
+
+# Jalankan 5 skenario uji agen dengan Gemini (set GEMINI_API_KEY lebih dulu)
+uv run python scripts/run_agent.py --scenarios
+```
+
+## Milestone 5 — Dashboard Web Interaktif Gradio (`app.py`)
+
+Antarmuka web `app.py` mengemas seluruh pipeline Milestone 1–4 ke dalam satu
+dashboard Gradio (`gr.Blocks` dan `gr.Chatbot`) dengan sesi multi-turn
+(membawa konteks hingga 6 giliran terakhir), streaming respons yang sudah lolos
+guardrail, panel **Sumber Rujukan** beserta potongan teks, accordion **Jejak
+penalaran agen** (`<details>` per langkah ReAct), dan panel **Status Alat MCP**.
+
+### Petunjuk Peluncuran Lokal
+
+1. Pasang dependensi dan siapkan indeks vektor ChromaDB (wajib dijalankan sekali setelah clone agar fitur RAG kebijakan aktif):
+   ```bash
+   uv sync
+   uv run python scripts/build_index.py
+   ```
+2. Set kunci API Gemini di variabel lingkungan terminal (**jangan** disimpan di file atau di-commit):
+   - Linux / macOS / Git Bash:
+     ```bash
+     export GEMINI_API_KEY="isi-kunci-api-anda"
+     ```
+   - Windows PowerShell:
+     ```powershell
+     $env:GEMINI_API_KEY="isi-kunci-api-anda"
+     ```
+3. Jalankan aplikasi web Gradio:
+   ```bash
+   uv run python app.py
+   ```
+   Lalu buka `http://127.0.0.1:7860` di browser. (Jika virtual environment sudah aktif, dapat juga dijalankan dengan `python app.py`.)
+
+### Opsi CLI `app.py`
+- `--model` (atau env `SMARTSTORE_MODEL`): pilih model Gemini (misalnya `--model gemini-2.5-flash`).
+- `--host` / `--port`: alamat dan port server lokal (default `127.0.0.1:7860`).
+- `--max-steps`: batas maksimum iterasi ReAct per giliran (default `6`).
+- `--no-rag`: jalankan tanpa memuat model embedding/ChromaDB (hanya alat bisnis MCP).
+- `--in-memory`: gunakan server MCP *in-memory* untuk debugging (default memakai subproses `stdio`).
+- `--share`: buat tautan publik sementara Gradio jika diperlukan untuk demo.
+
 ## Roadmap Milestone Selanjutnya
-- **Milestone 3 (W07):** Knowledge Base & Vector Search (ChromaDB) — implementasi
-  ada di `src/knowledge/` dan `scripts/` (lihat bagian di atas)
-- **Milestone 4 (W11):** Enterprise AI Agent Pipeline (ReAct + Gemini + FastMCP)
-- **Milestone 5 (W13):** Dashboard interaktif Gradio
-- **UAS (W15-16):** Showcase, live demo, laporan teknis final
+- **Milestone 3 (W07):** Knowledge Base & Vector Search (ChromaDB) — selesai di `src/knowledge/` & `scripts/`
+- **Milestone 4 (W11):** Enterprise AI Agent Pipeline (ReAct + Gemini + FastMCP) — selesai di `src/agent/`
+- **Milestone 5 (W13):** Dashboard interaktif Gradio — selesai di `app.py` & `tests/test_app.py`
+- **UAS (W15–16):** Showcase, live demo, portofolio repositori GitHub, dan laporan teknis final
