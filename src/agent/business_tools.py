@@ -91,7 +91,7 @@ def _match(value, options: list[str], label: str) -> str:
 
 
 def _bounded_int(value, label: str, minimum: int, maximum: int) -> int:
-    """Bilangan bulat dalam rentang. Float bulat (5000.0, lazim dari LLM) diterima; bool dan pecahan ditolak."""
+    """Bilangan bulat dalam rentang. Float bulat diterima; bool dan pecahan ditolak."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ToolInputError(f"{label} harus bilangan bulat, bukan {type(value).__name__}")
     if isinstance(value, float):

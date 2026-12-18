@@ -6,7 +6,7 @@ Lapisan:
   * ToolRouter          : menggabungkan alat MCP + alat RAG lokal `cari_kebijakan`.
   * ReActAgent          : loop Thought -> Action -> Observation dengan pengaman:
         batas langkah, deteksi panggilan berulang, koreksi diri atas galat alat,
-        verifikasi sitasi (id dokumen harus berasal dari hasil RAG), dan penolakan aman
+        verifikasi sitasi (id dan kutipan harus berasal dari hasil RAG), dan penolakan aman
         bila tidak ada bukti dari korpus maupun alat bisnis.
 """
 
@@ -14,16 +14,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Protocol
 
 MCP_CALL_TIMEOUT_S = 30.0
 # Galat yang berarti "alat berjalan benar, hasilnya negatif": tetap bukti sah (bukan alasan menolak menjawab).
 EVIDENCE_ERROR_CODES = frozenset({"NOT_FOUND", "INFEASIBLE"})
-CITATION_RE = re.compile(r"\[([A-Z]{2,}\d+)\]")
+CITATION_TOKEN_RE = re.compile(r'\[([A-Z]{2,}\d+)\](?:\s+"([^"\n]*)")?')
+RUPIAH_RE = re.compile(
+    r"\bRp\.?\s*([0-9][0-9.,]*)(?:\s*(ribu|juta|miliar))?"
+    r"|\b([0-9][0-9.,]*)(?:\s*(ribu|juta|miliar))?\s*rupiah\b",
+    re.IGNORECASE,
+)
+POLICY_CLAIM_RE = re.compile(
+    r"\b(tokopedia|shopee|kebijakan|retur|pengembalian|refund|garansi|pembayaran|komplain|resolusi)\b",
+    re.IGNORECASE,
+)
 REFUSAL_TEXT = (
     "Maaf, saya tidak menemukan informasi yang mendukung jawaban ini pada basis pengetahuan "
     "kebijakan marketplace maupun pada alat bisnis SmartStore AI, sehingga saya tidak dapat menjawabnya "
@@ -35,29 +46,27 @@ STEP_LIMIT_TEXT = (
 )
 
 SYSTEM_PROMPT = """Anda adalah asisten SmartStore AI untuk belanja e-commerce multi-penjual (Tokopedia/Shopee) di Indonesia.
-Gunakan pola ReAct: pikirkan langkah berikutnya, panggil alat bila perlu, baca hasilnya, lalu lanjutkan.
+Gunakan pola ReAct: tentukan tindakan berikutnya, panggil alat bila perlu, baca hasilnya, lalu lanjutkan.
 
 Aturan:
 1. Pertanyaan tentang kebijakan/aturan marketplace (retur, refund, garansi, pembayaran, dll.): WAJIB panggil `cari_kebijakan`.
-   Jawab HANYA dari potongan yang dikembalikan. Setiap kalimat berbasis dokumen harus diakhiri sitasi id dokumen
-   dalam kurung siku, misalnya [REG001]. Jangan menulis id yang tidak ada pada hasil alat.
+   Jawab HANYA dari potongan yang dikembalikan. Setiap klaim kebijakan harus menyertakan kutipan persis berformat
+   [DOCID] "kutipan dari potongan", maksimal 15 kata; jangan menulis id yang tidak ada pada hasil alat.
 2. Pertanyaan harga/keranjang/rute/stok/status pesanan: gunakan alat bisnis (cari_rute_termurah, optimasi_keranjang,
-   cek_stok, status_pesanan). Jangan menebak angka; semua angka harus berasal dari hasil alat.
-3. optimasi_keranjang SUDAH memeriksa stok dari basis data dan hanya memilih penjual yang stoknya cukup; hasilnya memuat
-   stok penjual terpilih. Jangan memanggil cek_stok lagi untuk penjual terpilih. Gunakan cek_stok hanya bila pengguna
-   menanyakan stok secara khusus. `jumlah` opsional (sejajar dengan `produk`, bawaan 1 unit per produk).
-4. Bila alat mengembalikan ok=false, baca error_code dan `message`:
-   INVALID_ARGUMENT -> perbaiki argumen sesuai pesan lalu coba lagi (maksimal beberapa kali);
-   NOT_FOUND -> data memang tidak ada, sampaikan apa adanya tanpa mengulang;
-   INFEASIBLE -> tidak ada solusi; jangan ulang dengan argumen sama, laporkan alasannya dan tawarkan melonggarkan anggaran/tenggat;
-   INTERNAL_ERROR/TIMEOUT -> boleh coba sekali lagi, lalu sampaikan bahwa alat sedang bermasalah.
-5. Bila cari_kebijakan mengembalikan in_domain=false atau tidak ada bukti, katakan dengan jujur bahwa informasi tidak
-   ditemukan. Jangan menjawab dari pengetahuan sendiri.
-6. Data stok/pesanan/harga katalog adalah data simulasi; sebutkan hal ini pada jawaban akhir bila relevan.
-7. Jawab dalam Bahasa Indonesia, ringkas, dan jangan menampilkan proses berpikir internal."""
-
-
-
+   cek_stok, status_pesanan). Jangan menebak nominal Rupiah; gunakan hasil alat dan tulis nominal dengan awalan Rp.
+3. optimasi_keranjang sudah memeriksa stok dan memilih penjual yang stoknya cukup; jangan panggil cek_stok lagi
+   kecuali pengguna menanyakan stok secara khusus. `jumlah` opsional sejajar dengan `produk`.
+4. Hindari panggilan yang tidak perlu. Jangan mengulang `cari_kebijakan` dengan kueri sama.
+5. Setiap pemanggilan alat wajib menyertakan `alasan`: tepat satu kalimat singkat dalam Bahasa Indonesia.
+   Alasan hanya untuk jejak audit dan tidak termasuk argumen fungsi bisnis.
+6. Bila `cari_kebijakan` dengan filter platform tidak menemukan bukti, coba sekali tanpa filter. Jika hasil hanya
+   dari platform lain, nyatakan eksplisit bahwa informasi tidak ada di korpus untuk platform yang diminta dan sebut
+   platform pembanding dengan kutipan yang valid.
+7. Bila alat mengembalikan ok=false, baca error_code dan message: perbaiki INVALID_ARGUMENT; laporkan NOT_FOUND/
+   INFEASIBLE tanpa mengulang dengan argumen sama; untuk TIMEOUT/INTERNAL_ERROR boleh coba sekali.
+8. Bila tidak ada bukti, katakan dengan jujur bahwa informasi tidak ditemukan. Jangan menjawab dari pengetahuan sendiri.
+9. Data stok/pesanan/harga katalog adalah data simulasi; sebutkan hal ini bila relevan.
+10. Jawab dalam Bahasa Indonesia, ringkas, dan jangan menampilkan penalaran internal selain alasan satu kalimat."""
 
 @dataclass
 class ToolCall:
@@ -110,9 +119,13 @@ class RagTool:
         if platform is not None and platform not in ("tokopedia", "shopee", "general"):
             return {"ok": False, "error_code": "INVALID_ARGUMENT",
                     "message": "platform harus salah satu dari: tokopedia, shopee, general"}
-        if isinstance(k, float) and k.is_integer():  # LLM sering mengirim 4.0
+        if isinstance(k, bool) or not isinstance(k, (int, float)):
+            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": "k harus bilangan bulat 1-8"}
+        if isinstance(k, float):
+            if not math.isfinite(k) or not k.is_integer():
+                return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": "k harus bilangan bulat 1-8"}
             k = int(k)
-        if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 8:
+        if not 1 <= k <= 8:
             return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": "k harus bilangan bulat 1-8"}
         where = {"platform": platform} if platform else None
         res = self.retriever.retrieve(pertanyaan.strip(), k=k, where=where)
@@ -122,9 +135,27 @@ class RagTool:
         passages = [{
             "doc_id": h.metadata.get("doc_id"), "title": h.metadata.get("title"),
             "section": h.metadata.get("section"), "source_url": h.metadata.get("source_url"),
+            "platform": h.metadata.get("platform"),
             "score": round(float(h.similarity), 4), "text": h.text,
         } for h in res.hits]
         return {"ok": True, "in_domain": True, "passages": passages}
+
+
+def _with_reason_schema(spec: dict) -> dict:
+    result = dict(spec)
+    parameters = dict(result.get("parameters") or {})
+    properties = dict(parameters.get("properties") or {})
+    properties["alasan"] = {
+        "type": "string",
+        "description": "Satu kalimat singkat dalam Bahasa Indonesia yang menjelaskan tujuan pemanggilan alat.",
+    }
+    required = list(parameters.get("required") or [])
+    if "alasan" not in required:
+        required.append("alasan")
+    parameters["properties"] = properties
+    parameters["required"] = required
+    result["parameters"] = parameters
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -194,10 +225,10 @@ class ToolRouter:
     async def specs(self) -> list[dict]:
         specs = []
         if self.backend:
-            specs = await self.backend.list_specs()
+            specs = [_with_reason_schema(spec) for spec in await self.backend.list_specs()]
             self.mcp_names = {s["name"] for s in specs}
         if self.rag:
-            specs.append(RAG_TOOL_SPEC)
+            specs.append(_with_reason_schema(RAG_TOOL_SPEC))
         return specs
 
     async def call(self, name: str, args: dict) -> dict:
@@ -209,8 +240,8 @@ class ToolRouter:
             if name in self.mcp_names:
                 return await self.backend.call(name, args)
             return {"ok": False, "error_code": "UNKNOWN_TOOL", "message": f"Alat '{name}' tidak ada"}
-        except TypeError as e:  # argumen tak dikenal pada alat lokal
-            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": f"Argumen tidak sesuai: {e}"}
+        except TypeError:
+            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": "Argumen alat tidak sesuai dengan skema."}
         except Exception:  # noqa: BLE001
             return {"ok": False, "error_code": "INTERNAL_ERROR", "message": "Terjadi kesalahan internal pada alat."}
 
@@ -227,17 +258,20 @@ class AgentResult:
     warnings: list[str]
     refused: bool = False
     stopped_by: str = "final"  # final | max_steps | repeated_calls | refusal
+    iterations: int = 0
+    tool_calls: int = 0
 
     def format_transcript(self, question: str) -> str:
         out = [f"### Pertanyaan\n{question}\n"]
         for i, s in enumerate(self.steps, 1):
             if s["type"] == "action":
-                out.append(f"**Langkah {i} - Thought:** {s.get('thought') or '(tidak ada teks)'}")
+                out.append(f"**Langkah {i} - Thought:** {s.get('thought') or '(alasan tidak tersedia)'}")
                 out.append(f"- Action: `{s['name']}({json.dumps(s['args'], ensure_ascii=False)})`")
                 out.append(f"- Observation: `{s['observation_summary']}`\n")
             else:
                 out.append(f"**{s['type']}:** {s['text']}\n")
-        out.append(f"### Jawaban akhir ({self.stopped_by})\n{self.answer}\n")
+        out.append(f"### Ringkasan\nIterasi LLM: {self.iterations}; panggilan tool: {self.tool_calls}.\n")
+        out.append(f"### Final Answer ({self.stopped_by})\n{self.answer}\n")
         if self.warnings:
             out.append("Peringatan: " + "; ".join(self.warnings))
         return "\n".join(out)
@@ -251,6 +285,194 @@ def _summarize(obs: dict, limit: int = 300) -> str:
     return s if len(s) <= limit else s[:limit] + "..."
 
 
+def _split_sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
+
+
+def _valid_reason(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    sentence = value.strip()
+    return (
+        bool(sentence)
+        and sentence[-1] in ".!?"
+        and len(re.findall(r"[.!?](?=\s|$)", sentence)) == 1
+    )
+
+
+def _citation_issues(answer: str, retrieved: dict[str, dict]) -> list[tuple[str, str]]:
+    issues: list[tuple[str, str]] = []
+    for sentence in _split_sentences(answer):
+        citations = list(CITATION_TOKEN_RE.finditer(sentence))
+        valid_policy_citation = False
+
+        if POLICY_CLAIM_RE.search(sentence) and not citations:
+            issues.append((sentence, "klaim kebijakan tanpa sitasi"))
+
+        for citation in citations:
+            doc_id, quote = citation.groups()
+            if quote is None or not quote.strip():
+                issues.append((sentence, f"[{doc_id}] tidak disertai kutipan"))
+                continue
+            passage = retrieved.get(doc_id)
+            if passage is None:
+                issues.append((sentence, f"doc_id {doc_id} tidak ditemukan"))
+                continue
+            word_count = len(re.findall(r"\b[\w'-]+\b", quote))
+            if word_count == 0 or word_count > 15:
+                issues.append((sentence, f"kutipan {doc_id} harus berisi 1-15 kata"))
+                continue
+            if " ".join(quote.casefold().split()) not in " ".join(passage["text"].casefold().split()):
+                issues.append((sentence, f"kutipan {doc_id} bukan substring dokumen"))
+                continue
+            valid_policy_citation = True
+
+        if POLICY_CLAIM_RE.search(sentence) and citations and not valid_policy_citation:
+            issues.append((sentence, "tidak ada kutipan kebijakan yang valid"))
+
+    return list(dict.fromkeys(issues))
+
+
+def _extract_rupiah_amounts(text: str) -> list[tuple[int, str]]:
+    amounts = []
+    scales = {"ribu": 1_000, "juta": 1_000_000, "miliar": 1_000_000_000}
+    for match in RUPIAH_RE.finditer(text):
+        raw = match.group(1) or match.group(3)
+        suffix = match.group(2) or match.group(4)
+        if suffix:
+            normalized = raw.replace(".", "")
+            if "," in normalized:
+                normalized = normalized.replace(",", ".")
+            elif normalized.count(".") == 1 and len(normalized.rsplit(".", 1)[1]) == 3:
+                normalized = normalized.replace(".", "")
+            try:
+                value = int(Decimal(normalized) * scales[suffix.casefold()])
+            except InvalidOperation:
+                continue
+        else:
+            value = int(re.sub(r"\D", "", raw))
+        amounts.append((value, match.group(0)))
+    return amounts
+
+
+def _observation_rupiah_amounts(observations: list[dict]) -> set[int]:
+    amounts: set[int] = set()
+    monetary_key = re.compile(r"(price|harga|cost|biaya|ongkir|subtotal|total|amount)", re.IGNORECASE)
+
+    def visit(value: Any, multiplier: int = 1) -> None:
+        if isinstance(value, dict):
+            unit = str(value.get("unit", "")).casefold()
+            local_multiplier = 1_000 if "ribu" in unit else multiplier
+            for key, item in value.items():
+                normalized_key = key.casefold()
+                if isinstance(item, (int, float)) and not isinstance(item, bool) and monetary_key.search(key):
+                    if normalized_key.endswith("_ribu") or "ribu" in normalized_key:
+                        factor = 1_000
+                    elif normalized_key.endswith("_rp") or "rupiah" in normalized_key:
+                        factor = 1
+                    else:
+                        factor = local_multiplier
+                    amounts.add(int(item * factor))
+                else:
+                    visit(item, local_multiplier)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item, multiplier)
+        elif isinstance(value, str):
+            amounts.update(amount for amount, _ in _extract_rupiah_amounts(value))
+
+    for observation in observations:
+        visit(observation)
+    return amounts
+
+
+def _format_rupiah(amount: int) -> str:
+    return "Rp" + f"{amount:,}".replace(",", ".")
+
+
+def _comparison_sentence(comparison: dict) -> str:
+    tokens = comparison["passage"]["text"].split()
+    quote_tokens = []
+    for token in tokens:
+        candidate = " ".join([*quote_tokens, token])
+        if len(re.findall(r"\b[\w'-]+\b", candidate)) > 15:
+            break
+        quote_tokens.append(token)
+    quote = " ".join(quote_tokens)
+    return (
+        f"Tidak ada di korpus untuk {comparison['requested']}; pembanding: "
+        f"{comparison['other']} [{comparison['doc_id']}] \"{quote}\"."
+    )
+
+
+def _missing_comparisons(answer: str, comparisons: list[dict]) -> list[dict]:
+    normalized = " ".join(answer.casefold().split())
+    return [
+        comparison
+        for comparison in comparisons
+        if (
+            f"tidak ada di korpus untuk {comparison['requested'].casefold()}" not in normalized
+            or f"pembanding: {comparison['other'].casefold()}" not in normalized
+            or f"[{comparison['doc_id'].casefold()}]" not in normalized
+        )
+    ]
+
+
+def _remove_invalid_sentences(answer: str, issues: list[tuple[str, str]]) -> str:
+    invalid = {sentence for sentence, _ in issues}
+    kept = [sentence for sentence in _split_sentences(answer) if sentence not in invalid]
+    return " ".join(kept).strip()
+
+
+def _deterministic_fallback(observations: list[tuple[str, dict, dict]], comparisons: list[dict]) -> str:
+    for name, _, result in reversed(observations):
+        if name == "optimasi_keranjang":
+            if not result.get("ok") or result.get("status") != "optimal":
+                break
+            lines = ["Berdasarkan hasil alat (data simulasi):"]
+            assignment = result.get("assignment")
+            if isinstance(assignment, dict):
+                selected = [
+                    (product, offer.get("seller"), offer.get("price"), offer.get("delivery_days"))
+                    for product, offer in assignment.items()
+                ]
+            else:
+                selected = [
+                    (item.get("produk"), item.get("penjual"), item.get("harga_ribu"), item.get("hari_kirim"))
+                    for item in result.get("penjual_terpilih", [])
+                ]
+            for product, seller, price_ribu, delivery_days in selected:
+                if product is not None and seller is not None and price_ribu is not None:
+                    suffix = f", estimasi {delivery_days} hari" if delivery_days is not None else ""
+                    lines.append(
+                        f"- {product}: {seller}, {_format_rupiah(int(price_ribu) * 1_000)}{suffix}."
+                    )
+            total_ribu = result.get("total_cost_ribu", result.get("total_ribu"))
+            if total_ribu is not None:
+                lines.append(f"Total biaya: {_format_rupiah(int(total_ribu) * 1_000)}.")
+            lines.extend(_comparison_sentence(item) for item in comparisons)
+            return "\n".join(lines)
+        if name == "cari_rute_termurah" and result.get("ok") and result.get("found"):
+            total_ribu = result.get("total_cost_ribu")
+            if total_ribu is None:
+                continue
+            route = " -> ".join(result.get("path", []))
+            lines = [
+                f"Rute ke {result['goal_city']}: {route}.",
+                f"Total biaya: {_format_rupiah(int(total_ribu) * 1_000)} (data simulasi).",
+            ]
+            lines.extend(_comparison_sentence(item) for item in comparisons)
+            return "\n".join(lines)
+    last_tool = next((name for name, _, result in reversed(observations) if result.get("ok")), None)
+    if last_tool:
+        lines = [f"Hasil alat {last_tool} tidak mendukung nominal Rupiah yang disebut; nominal dihilangkan."]
+        lines.extend(_comparison_sentence(item) for item in comparisons)
+        return "\n".join(lines)
+    lines = [REFUSAL_TEXT]
+    lines.extend(_comparison_sentence(item) for item in comparisons)
+    return "\n".join(lines)
+
+
 class ReActAgent:
     def __init__(self, llm: LLM, router: ToolRouter, max_steps: int = 6, max_repeat: int = 2):
         self.llm, self.router = llm, router
@@ -261,75 +483,220 @@ class ReActAgent:
         history: list[dict] = [{"role": "user", "text": question}]
         steps: list[dict] = []
         retrieved: dict[str, dict] = {}   # doc_id -> passage (hanya yang in_domain)
-        rag_calls = rag_in_domain = business_ok = 0
+        observations: list[tuple[str, dict, dict]] = []
+        comparisons: list[dict] = []
+        rag_in_domain = business_ok = 0
+        iterations = tool_calls = 0
         seen: dict[str, int] = {}
+        seen_rag_queries: set[str] = set()
         repeat_breaks = 0
-        revised = False
+        money_revised = citation_revised = comparison_revised = False
+
+        def finish(answer, warnings, stopped_by="final", refused=False, sources=retrieved):
+            return self._finish(
+                answer, steps, sources, warnings, stopped_by, refused,
+                iterations=iterations, tool_calls=tool_calls,
+            )
+
+        def remember_passages(result: dict) -> None:
+            nonlocal rag_in_domain
+            if result.get("ok") and result.get("in_domain"):
+                rag_in_domain += 1
+                for passage in result.get("passages", []):
+                    if passage.get("doc_id"):
+                        retrieved.setdefault(passage["doc_id"], passage)
 
         for _ in range(self.max_steps):
+            iterations += 1
             turn = await self.llm.generate(history, specs)
             history.append({"role": "model", "text": turn.text, "tool_calls": turn.tool_calls, "raw": turn.raw})
 
             if turn.tool_calls:
                 for call in turn.tool_calls:
-                    key = call.name + json.dumps(call.args, sort_keys=True, default=str)
-                    seen[key] = seen.get(key, 0) + 1
-                    if seen[key] > self.max_repeat:
-                        repeat_breaks += 1
-                        obs = {"ok": False, "error_code": "REPEATED_CALL",
-                               "message": "Panggilan identik sudah diulang. Ubah argumen atau berikan jawaban akhir."}
+                    tool_calls += 1
+                    args = dict(call.args) if isinstance(call.args, dict) else call.args
+                    thought = args.pop("alasan", "") if isinstance(args, dict) else ""
+                    if not _valid_reason(thought):
+                        obs = {
+                            "ok": False,
+                            "error_code": "INVALID_ARGUMENT",
+                            "message": "alasan wajib berupa satu kalimat singkat dalam Bahasa Indonesia.",
+                        }
                     else:
-                        obs = await self.router.call(call.name, call.args)
+                        args = {key: value for key, value in args.items()}
+                        query_key = " ".join(str(args.get("pertanyaan", "")).casefold().split())
+                        repeated_rag_query = call.name == RAG_TOOL_SPEC["name"] and query_key in seen_rag_queries
+                        key = call.name + json.dumps(args, sort_keys=True, default=str)
+                        seen[key] = seen.get(key, 0) + 1
+                        if repeated_rag_query or seen[key] > self.max_repeat:
+                            repeat_breaks += 1
+                            obs = {"ok": False, "error_code": "REPEATED_CALL",
+                                   "message": "Panggilan identik sudah diulang. Ubah argumen atau berikan jawaban akhir."}
+                        else:
+                            obs = await self.router.call(call.name, args)
+                            if call.name == RAG_TOOL_SPEC["name"] and obs.get("ok"):
+                                seen_rag_queries.add(query_key)
+
+                    observations.append((call.name, args if isinstance(args, dict) else {}, obs))
+                    steps.append({
+                        "type": "action",
+                        "thought": thought.strip() if isinstance(thought, str) else "",
+                        "name": call.name,
+                        "args": args if isinstance(args, dict) else {},
+                        "observation_summary": _summarize(obs),
+                        "ok": bool(obs.get("ok")),
+                    })
+
+                    response_obs = obs
                     if call.name == RAG_TOOL_SPEC["name"]:
-                        rag_calls += 1
-                        if obs.get("ok") and obs.get("in_domain"):
-                            rag_in_domain += 1
-                            for p in obs["passages"]:
-                                retrieved.setdefault(p["doc_id"], p)
+                        remember_passages(obs)
+                        requested_platform = args.get("platform") if isinstance(args, dict) else None
+                        if (
+                            obs.get("ok")
+                            and not obs.get("in_domain")
+                            and requested_platform in ("tokopedia", "shopee", "general")
+                        ):
+                            fallback_args = {key: value for key, value in args.items() if key != "platform"}
+                            fallback_obs = await self.router.call(call.name, fallback_args)
+                            tool_calls += 1
+                            observations.append((call.name, fallback_args, fallback_obs))
+                            remember_passages(fallback_obs)
+                            other_passages = [
+                                passage for passage in fallback_obs.get("passages", [])
+                                if isinstance(passage.get("platform"), str)
+                                and passage["platform"].casefold() in ("tokopedia", "shopee")
+                                and passage["platform"].casefold() != requested_platform.casefold()
+                            ]
+                            for passage in other_passages:
+                                comparison = {
+                                    "requested": requested_platform.title(),
+                                    "other": passage["platform"].title(),
+                                    "doc_id": passage["doc_id"],
+                                    "passage": passage,
+                                }
+                                if not any(
+                                    item["requested"] == comparison["requested"]
+                                    and item["other"] == comparison["other"]
+                                    for item in comparisons
+                                ):
+                                    comparisons.append(comparison)
+                            steps.append({
+                                "type": "action",
+                                "thought": (
+                                    f"Filter {requested_platform.title()} tidak menemukan bukti; "
+                                    "mencari sekali tanpa filter platform."
+                                ),
+                                "name": call.name,
+                                "args": fallback_args,
+                                "observation_summary": _summarize(fallback_obs),
+                                "ok": bool(fallback_obs.get("ok")),
+                            })
+                            response_obs = {
+                                **fallback_obs,
+                                "platform_fallback": {
+                                    "requested_platform": requested_platform,
+                                    "comparison_platforms": sorted({
+                                        item["other"] for item in comparisons
+                                        if item["requested"].casefold() == requested_platform.casefold()
+                                    }),
+                                },
+                            }
                     elif obs.get("ok") or obs.get("error_code") in EVIDENCE_ERROR_CODES:
                         business_ok += 1
-                    steps.append({"type": "action", "thought": turn.text.strip(), "name": call.name, "args": call.args,
-                                  "observation_summary": _summarize(obs), "ok": bool(obs.get("ok"))})
-                    history.append({"role": "tool", "name": call.name, "response": obs})
+
+                    history.append({"role": "tool", "name": call.name, "response": response_obs})
                 if repeat_breaks >= 2:
-                    return self._finish(REFUSAL_TEXT if not (rag_in_domain or business_ok) else STEP_LIMIT_TEXT,
-                                        steps, retrieved, [], "repeated_calls", refused=not (rag_in_domain or business_ok))
+                    return finish(
+                        REFUSAL_TEXT if not (rag_in_domain or business_ok) else STEP_LIMIT_TEXT,
+                        [], "repeated_calls", refused=not (rag_in_domain or business_ok),
+                    )
                 continue
 
             # Tidak ada panggilan alat: kandidat jawaban akhir.
             answer = turn.text.strip()
             if not (rag_in_domain or business_ok):
                 steps.append({"type": "Guardrail", "text": "Tidak ada bukti dari korpus/alat; jawaban ditolak."})
-                return self._finish(REFUSAL_TEXT, steps, retrieved, [], "refusal", refused=True)
+                return finish(REFUSAL_TEXT, [], "refusal", refused=True)
 
-            cited = CITATION_RE.findall(answer)
-            invalid = sorted({c for c in cited if c not in retrieved})
-            missing = bool(retrieved) and not cited
-            if (invalid or missing) and not revised:
-                revised = True
-                msg = ("Sitasi tidak valid: " + ", ".join(invalid) + ". " if invalid else "Jawaban belum memuat sitasi. ")
-                msg += "Revisi jawaban. Gunakan hanya id dokumen dari hasil cari_kebijakan: " + ", ".join(sorted(retrieved)) + "."
-                steps.append({"type": "Guardrail", "text": msg})
-                history.append({"role": "user", "text": msg})
+            amount_values = _extract_rupiah_amounts(answer)
+            observed_amounts = _observation_rupiah_amounts([item[2] for item in observations])
+            unsupported_amounts = [
+                (value, raw) for value, raw in amount_values if value not in observed_amounts
+            ]
+            citation_issues = _citation_issues(answer, retrieved)
+            missing_comparisons = _missing_comparisons(answer, comparisons)
+            revisions = []
+
+            if unsupported_amounts and not money_revised:
+                money_revised = True
+                wrong = ", ".join(dict.fromkeys(raw for _, raw in unsupported_amounts))
+                revisions.append(
+                    f"Nominal Rupiah berikut tidak ada pada Observation dan harus diperbaiki: {wrong}. "
+                    "Gunakan hanya nominal yang benar-benar muncul pada hasil alat."
+                )
+            if citation_issues and not citation_revised:
+                citation_revised = True
+                revisions.append(
+                    "Perbaiki kutipan kebijakan: setiap klaim wajib memakai [DOCID] \"kutipan <=15 kata\" "
+                    "yang merupakan substring persis (abaikan kapitalisasi/spasi) dari potongan yang ditemukan."
+                )
+            if missing_comparisons and not comparison_revised:
+                comparison_revised = True
+                revisions.append(
+                    "Nyatakan eksplisit untuk tiap fallback platform: "
+                    + "; ".join(
+                        f'tidak ada di korpus untuk {item["requested"]}; pembanding: {item["other"]} '
+                        f'[{item["doc_id"]}] dengan kutipan valid'
+                        for item in missing_comparisons
+                    )
+                    + "."
+                )
+
+            if revisions:
+                message = " ".join(revisions)
+                steps.append({"type": "Guardrail", "text": message})
+                history.append({"role": "user", "text": message})
                 continue
-            warnings: list[str] = []
-            if invalid:
-                for c in invalid:
-                    answer = answer.replace(f"[{c}]", "")
-                warnings.append("Sitasi tidak terverifikasi dihapus: " + ", ".join(invalid))
-            if missing and not CITATION_RE.findall(answer):
-                warnings.append("Jawaban berbasis dokumen tanpa sitasi")
-            return self._finish(answer, steps, retrieved, warnings, "final")
 
-        return self._finish(STEP_LIMIT_TEXT, steps, retrieved, ["Batas langkah tercapai"], "max_steps")
+            warnings: list[str] = []
+            if unsupported_amounts:
+                answer = _deterministic_fallback(
+                    [(name, args, result) for name, args, result in observations],
+                    comparisons,
+                )
+                warnings.append("Nominal Rupiah yang tetap tidak cocok diganti dengan jawaban deterministik dari hasil alat.")
+                citation_issues = _citation_issues(answer, retrieved)
+                missing_comparisons = _missing_comparisons(answer, comparisons)
+            if citation_issues:
+                answer = _remove_invalid_sentences(answer, citation_issues)
+                details = "; ".join(dict.fromkeys(reason for _, reason in citation_issues))
+                warnings.append("Klaim tanpa kutipan sumber yang valid dihapus: " + details)
+            if missing_comparisons:
+                answer = "\n".join(_comparison_sentence(item) for item in comparisons)
+                warnings.append("Pernyataan pembanding platform dibuat deterministik dari hasil korpus.")
+                citation_issues = _citation_issues(answer, retrieved)
+                if citation_issues:
+                    answer = REFUSAL_TEXT
+                    warnings.append("Kutipan pembanding tidak dapat diverifikasi.")
+            if not answer.strip():
+                answer = REFUSAL_TEXT
+                return finish(answer, warnings, "refusal", refused=True)
+            return finish(answer, warnings, "final")
+
+        return finish(STEP_LIMIT_TEXT, ["Batas langkah tercapai"], "max_steps")
 
     @staticmethod
-    def _finish(answer, steps, retrieved, warnings, stopped_by, refused=False) -> AgentResult:
-        cited = [c for c in dict.fromkeys(CITATION_RE.findall(answer)) if c in retrieved]
+    def _finish(answer, steps, retrieved, warnings, stopped_by, refused=False, iterations=0, tool_calls=0) -> AgentResult:
+        cited = [
+            citation.group(1)
+            for citation in CITATION_TOKEN_RE.finditer(answer)
+            if citation.group(2) is not None and citation.group(1) in retrieved
+        ]
+        cited = list(dict.fromkeys(cited))
         sources = [{"doc_id": c, "title": retrieved[c]["title"], "source_url": retrieved[c]["source_url"]} for c in cited]
         if sources:
             answer += "\n\nSumber:\n" + "\n".join(f"- [{s['doc_id']}] {s['title']} - {s['source_url']}" for s in sources)
-        return AgentResult(answer, steps, sources, warnings, refused, stopped_by)
+        return AgentResult(answer, steps, sources, warnings, refused, stopped_by, iterations, tool_calls)
 
 
 # ---------------------------------------------------------------------------
