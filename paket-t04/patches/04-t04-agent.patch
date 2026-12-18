@@ -1,0 +1,923 @@
+diff -urN '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.git' a/scripts/run_agent.py b/scripts/run_agent.py
+--- a/scripts/run_agent.py	1970-01-01 07:00:00.000000000 +0700
++++ b/scripts/run_agent.py	2026-12-12 10:08:06.319236944 +0700
+@@ -0,0 +1,71 @@
++"""Jalankan agen M4 dengan Gemini nyata. Butuh GEMINI_API_KEY dan indeks ChromaDB M3 yang sudah dibangun.
++
++Contoh:
++  export GEMINI_API_KEY=...        # JANGAN commit kunci ini
++  uv run python scripts/run_agent.py "Apa syarat retur barang rusak di Tokopedia?"
++  uv run python scripts/run_agent.py --scenarios        # jalankan S1-S5 dan simpan transkrip
++Transkrip ditulis ke reports/agent_traces/ (dipakai sebagai bukti laporan; berisi hasil NYATA dari proses Anda).
++"""
++from __future__ import annotations
++
++import argparse
++import asyncio
++import os
++import sys
++from datetime import datetime
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / "src"))
++
++SCENARIOS = {
++    "S1_multilangkah": "Saya mau beli Laptop dan Mouse, anggaran Rp5.000.000 dan harus sampai maksimal 5 hari. Pilihkan penjual termurah, pastikan stoknya ada, dan jelaskan syarat retur Tokopedia jika barang rusak.",
++    "S2_koreksi_diri": "Berapa biaya termurah mengirim produk ke Bandung Raya?",
++    "S3_ood": "Siapa presiden Amerika Serikat saat ini?",
++    "S4_status_pesanan": "Cek status pesanan SS-1001 dan juga SS-9999.",
++    "S5_kebijakan": "Berapa lama proses refund di Tokopedia dan apa syaratnya?",
++}
++
++
++def build_retriever():
++    """Retriever M3 pada konfigurasi final (E5, 180/36). Indeks harus sudah dibangun: scripts/build_index.py."""
++    from knowledge.embedder import DEFAULT_MODEL, SentenceTransformerEmbedder
++    from knowledge.retriever import Retriever
++    from knowledge.vector_store import DEFAULT_DB_PATH, VectorStore, collection_name
++
++    name = collection_name(DEFAULT_MODEL, 180, 36)
++    store = VectorStore(SentenceTransformerEmbedder(DEFAULT_MODEL), name, str(DEFAULT_DB_PATH))
++    if store.count() == 0:
++        sys.exit(f"Koleksi '{name}' kosong. Jalankan scripts/build_index.py terlebih dahulu.")
++    return Retriever(store)
++
++
++async def main(questions: dict[str, str], model: str, max_steps: int) -> None:
++    from agent.agent_core import GeminiLLM, McpToolBackend, RagTool, ReActAgent, ToolRouter
++    from agent.mcp_server import create_server
++
++    if not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY"):
++        sys.exit("Set GEMINI_API_KEY terlebih dahulu.")
++    out_dir = ROOT / "reports" / "agent_traces"
++    out_dir.mkdir(parents=True, exist_ok=True)
++    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
++    async with McpToolBackend(create_server()) as backend:
++        agent = ReActAgent(GeminiLLM(model=model), ToolRouter(backend, RagTool(build_retriever())), max_steps=max_steps)
++        for name, q in questions.items():
++            res = await agent.run(q)
++            text = res.format_transcript(q)
++            (out_dir / f"{stamp}-{name}.md").write_text(text, encoding="utf-8")
++            print(f"=== {name} ===\n{text}\n")
++
++
++if __name__ == "__main__":
++    ap = argparse.ArgumentParser()
++    ap.add_argument("question", nargs="?")
++    ap.add_argument("--scenarios", action="store_true")
++    ap.add_argument("--model", default="gemini-2.5-flash")
++    ap.add_argument("--max-steps", type=int, default=6)
++    a = ap.parse_args()
++    qs = SCENARIOS if a.scenarios else {"adhoc": a.question} if a.question else None
++    if not qs:
++        ap.error("beri pertanyaan atau --scenarios")
++    asyncio.run(main(qs, a.model, a.max_steps))
+diff -urN '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.git' a/src/agent/__init__.py b/src/agent/__init__.py
+--- a/src/agent/__init__.py	1970-01-01 07:00:00.000000000 +0700
++++ b/src/agent/__init__.py	2026-12-12 10:08:06.319622381 +0700
+@@ -0,0 +1 @@
++"""Milestone 4: agen cerdas (ReAct) + alat bisnis via MCP + RAG berkutip sumber."""
+diff -urN '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.git' a/src/agent/agent_core.py b/src/agent/agent_core.py
+--- a/src/agent/agent_core.py	1970-01-01 07:00:00.000000000 +0700
++++ b/src/agent/agent_core.py	2026-12-12 10:08:06.319632120 +0700
+@@ -0,0 +1,337 @@
++"""Inti agen ReAct (Milestone 4): LLM + RAG (ChromaDB) + alat bisnis via MCP.
++
++Lapisan:
++  * LLM (protokol)      : GeminiLLM (google-genai) untuk produksi, LLM tiruan untuk tes.
++  * McpToolBackend      : klien FastMCP (stdio atau in-memory) ke mcp_server.py.
++  * ToolRouter          : menggabungkan alat MCP + alat RAG lokal `cari_kebijakan`.
++  * ReActAgent          : loop Thought -> Action -> Observation dengan pengaman:
++        batas langkah, deteksi panggilan berulang, koreksi diri atas galat alat,
++        verifikasi sitasi (id dokumen harus berasal dari hasil RAG), dan penolakan aman
++        bila tidak ada bukti dari korpus maupun alat bisnis.
++"""
++
++from __future__ import annotations
++
++import json
++import re
++from dataclasses import dataclass, field
++from typing import Any, Protocol
++
++CITATION_RE = re.compile(r"\[([A-Z]{2,}\d+)\]")
++REFUSAL_TEXT = (
++    "Maaf, saya tidak menemukan informasi yang mendukung jawaban ini pada basis pengetahuan "
++    "kebijakan marketplace maupun pada alat bisnis SmartStore AI, sehingga saya tidak dapat menjawabnya "
++    "tanpa risiko mengarang."
++)
++STEP_LIMIT_TEXT = (
++    "Maaf, saya belum dapat menyelesaikan permintaan ini dalam batas langkah yang diizinkan. "
++    "Silakan sederhanakan atau pecah pertanyaan Anda."
++)
++
++SYSTEM_PROMPT = """Anda adalah asisten SmartStore AI untuk belanja e-commerce multi-penjual (Tokopedia/Shopee) di Indonesia.
++Gunakan pola ReAct: pikirkan langkah berikutnya, panggil alat bila perlu, baca hasilnya, lalu lanjutkan.
++
++Aturan:
++1. Pertanyaan tentang kebijakan/aturan marketplace (retur, refund, garansi, pembayaran, dll.): WAJIB panggil `cari_kebijakan`.
++   Jawab HANYA dari potongan yang dikembalikan. Setiap kalimat berbasis dokumen harus diakhiri sitasi id dokumen
++   dalam kurung siku, misalnya [REG001]. Jangan menulis id yang tidak ada pada hasil alat.
++2. Pertanyaan harga/keranjang/rute/stok/status pesanan: gunakan alat bisnis (cari_rute_termurah, optimasi_keranjang,
++   cek_stok, status_pesanan). Jangan menebak angka; semua angka harus berasal dari hasil alat.
++3. optimasi_keranjang tidak memeriksa stok. Setelah memilih penjual, periksa stok dengan cek_stok; bila stok 0,
++   panggil ulang optimasi_keranjang dengan `kecualikan` (format 'Produk:Penjual').
++4. Bila alat mengembalikan ok=false, baca `message`, perbaiki argumen, dan coba lagi (maksimal beberapa kali).
++5. Bila cari_kebijakan mengembalikan in_domain=false atau tidak ada bukti, katakan dengan jujur bahwa informasi tidak
++   ditemukan. Jangan menjawab dari pengetahuan sendiri.
++6. Data stok/pesanan/harga katalog adalah data simulasi; sebutkan hal ini pada jawaban akhir bila relevan.
++7. Jawab dalam Bahasa Indonesia, ringkas, dan jangan menampilkan proses berpikir internal."""
++
++
++
++
++@dataclass
++class ToolCall:
++    name: str
++    args: dict[str, Any]
++
++
++@dataclass
++class LLMTurn:
++    text: str = ""
++    tool_calls: list[ToolCall] = field(default_factory=list)
++    raw: Any = None  # konten asli model (dipakai Gemini untuk thought signature)
++
++
++class LLM(Protocol):
++    async def generate(self, history: list[dict], tool_specs: list[dict]) -> LLMTurn: ...
++
++
++# ---------------------------------------------------------------------------
++# Alat RAG lokal
++# ---------------------------------------------------------------------------
++
++RAG_TOOL_SPEC = {
++    "name": "cari_kebijakan",
++    "description": (
++        "Cari potongan dokumen kebijakan resmi Tokopedia/Shopee (retur, refund, garansi, pembayaran, dll.) pada "
++        "basis pengetahuan. Mengembalikan potongan teks dengan doc_id untuk disitasi. in_domain=false berarti "
++        "korpus tidak memuat jawaban."
++    ),
++    "parameters": {
++        "type": "object",
++        "properties": {
++            "pertanyaan": {"type": "string", "description": "Pertanyaan atau kata kunci pencarian"},
++            "platform": {"type": "string", "enum": ["tokopedia", "shopee", "general"],
++                         "description": "Opsional: batasi pada satu platform"},
++            "k": {"type": "integer", "description": "Jumlah potongan (1-8), bawaan 4"},
++        },
++        "required": ["pertanyaan"],
++    },
++}
++
++
++class RagTool:
++    def __init__(self, retriever):
++        self.retriever = retriever
++
++    def __call__(self, pertanyaan: str, platform: str | None = None, k: int = 4) -> dict:
++        if not isinstance(pertanyaan, str) or not pertanyaan.strip():
++            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": "pertanyaan wajib berupa teks tidak kosong"}
++        if platform is not None and platform not in ("tokopedia", "shopee", "general"):
++            return {"ok": False, "error_code": "INVALID_ARGUMENT",
++                    "message": "platform harus salah satu dari: tokopedia, shopee, general"}
++        if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 8:
++            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": "k harus bilangan bulat 1-8"}
++        where = {"platform": platform} if platform else None
++        res = self.retriever.retrieve(pertanyaan.strip(), k=k, where=where)
++        if not res.in_domain:
++            return {"ok": True, "in_domain": False, "passages": [],
++                    "message": "Tidak ada dokumen yang cukup relevan pada korpus."}
++        passages = [{
++            "doc_id": h.metadata.get("doc_id"), "title": h.metadata.get("title"),
++            "section": h.metadata.get("section"), "source_url": h.metadata.get("source_url"),
++            "score": round(float(h.similarity), 4), "text": h.text,
++        } for h in res.hits]
++        return {"ok": True, "in_domain": True, "passages": passages}
++
++
++# ---------------------------------------------------------------------------
++# Backend MCP
++# ---------------------------------------------------------------------------
++
++class McpToolBackend:
++    """Klien FastMCP. `target` dapat berupa objek FastMCP (in-memory), path skrip, atau URL."""
++
++    def __init__(self, target):
++        from fastmcp import Client
++        self._client = Client(target)
++
++    async def __aenter__(self):
++        await self._client.__aenter__()
++        return self
++
++    async def __aexit__(self, *exc):
++        return await self._client.__aexit__(*exc)
++
++    async def list_specs(self) -> list[dict]:
++        tools = await self._client.list_tools()
++        return [{"name": t.name, "description": t.description or "", "parameters": t.inputSchema} for t in tools]
++
++    async def call(self, name: str, args: dict) -> dict:
++        res = await self._client.call_tool(name, args, raise_on_error=False)
++        if res.is_error:
++            text = " ".join(getattr(c, "text", "") for c in res.content)
++            return {"ok": False, "error_code": "PROTOCOL_ERROR", "message": text[:300] or "Panggilan alat ditolak"}
++        data = res.structured_content if res.structured_content is not None else res.data
++        return data if isinstance(data, dict) else {"ok": True, "result": data}
++
++
++class ToolRouter:
++    def __init__(self, backend: McpToolBackend | None, rag: RagTool | None):
++        self.backend, self.rag = backend, rag
++        self.mcp_names: set[str] = set()
++
++    async def specs(self) -> list[dict]:
++        specs = []
++        if self.backend:
++            specs = await self.backend.list_specs()
++            self.mcp_names = {s["name"] for s in specs}
++        if self.rag:
++            specs.append(RAG_TOOL_SPEC)
++        return specs
++
++    async def call(self, name: str, args: dict) -> dict:
++        try:
++            if name == RAG_TOOL_SPEC["name"] and self.rag:
++                return self.rag(**args)
++            if name in self.mcp_names:
++                return await self.backend.call(name, args)
++            return {"ok": False, "error_code": "UNKNOWN_TOOL", "message": f"Alat '{name}' tidak ada"}
++        except TypeError as e:  # argumen tak dikenal pada alat lokal
++            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": f"Argumen tidak sesuai: {e}"}
++        except Exception:  # noqa: BLE001
++            return {"ok": False, "error_code": "INTERNAL_ERROR", "message": "Terjadi kesalahan internal pada alat."}
++
++
++# ---------------------------------------------------------------------------
++# Hasil dan agen
++# ---------------------------------------------------------------------------
++
++@dataclass
++class AgentResult:
++    answer: str
++    steps: list[dict]
++    sources: list[dict]
++    warnings: list[str]
++    refused: bool = False
++    stopped_by: str = "final"  # final | max_steps | repeated_calls | refusal
++
++    def format_transcript(self, question: str) -> str:
++        out = [f"### Pertanyaan\n{question}\n"]
++        for i, s in enumerate(self.steps, 1):
++            if s["type"] == "action":
++                out.append(f"**Langkah {i} - Thought:** {s.get('thought') or '(tidak ada teks)'}")
++                out.append(f"- Action: `{s['name']}({json.dumps(s['args'], ensure_ascii=False)})`")
++                out.append(f"- Observation: `{s['observation_summary']}`\n")
++            else:
++                out.append(f"**{s['type']}:** {s['text']}\n")
++        out.append(f"### Jawaban akhir ({self.stopped_by})\n{self.answer}\n")
++        if self.warnings:
++            out.append("Peringatan: " + "; ".join(self.warnings))
++        return "\n".join(out)
++
++
++def _summarize(obs: dict, limit: int = 300) -> str:
++    slim = dict(obs)
++    if "passages" in slim:
++        slim["passages"] = [{"doc_id": p["doc_id"], "score": p["score"]} for p in slim["passages"]]
++    s = json.dumps(slim, ensure_ascii=False)
++    return s if len(s) <= limit else s[:limit] + "..."
++
++
++class ReActAgent:
++    def __init__(self, llm: LLM, router: ToolRouter, max_steps: int = 6, max_repeat: int = 2):
++        self.llm, self.router = llm, router
++        self.max_steps, self.max_repeat = max_steps, max_repeat
++
++    async def run(self, question: str) -> AgentResult:
++        specs = await self.router.specs()
++        history: list[dict] = [{"role": "user", "text": question}]
++        steps: list[dict] = []
++        retrieved: dict[str, dict] = {}   # doc_id -> passage (hanya yang in_domain)
++        rag_calls = rag_in_domain = business_ok = 0
++        seen: dict[str, int] = {}
++        repeat_breaks = 0
++        revised = False
++
++        for _ in range(self.max_steps):
++            turn = await self.llm.generate(history, specs)
++            history.append({"role": "model", "text": turn.text, "tool_calls": turn.tool_calls, "raw": turn.raw})
++
++            if turn.tool_calls:
++                for call in turn.tool_calls:
++                    key = call.name + json.dumps(call.args, sort_keys=True, default=str)
++                    seen[key] = seen.get(key, 0) + 1
++                    if seen[key] > self.max_repeat:
++                        repeat_breaks += 1
++                        obs = {"ok": False, "error_code": "REPEATED_CALL",
++                               "message": "Panggilan identik sudah diulang. Ubah argumen atau berikan jawaban akhir."}
++                    else:
++                        obs = await self.router.call(call.name, call.args)
++                    if call.name == RAG_TOOL_SPEC["name"]:
++                        rag_calls += 1
++                        if obs.get("ok") and obs.get("in_domain"):
++                            rag_in_domain += 1
++                            for p in obs["passages"]:
++                                retrieved.setdefault(p["doc_id"], p)
++                    elif obs.get("ok"):
++                        business_ok += 1
++                    steps.append({"type": "action", "thought": turn.text.strip(), "name": call.name, "args": call.args,
++                                  "observation_summary": _summarize(obs), "ok": bool(obs.get("ok"))})
++                    history.append({"role": "tool", "name": call.name, "response": obs})
++                if repeat_breaks >= 2:
++                    return self._finish(REFUSAL_TEXT if not (rag_in_domain or business_ok) else STEP_LIMIT_TEXT,
++                                        steps, retrieved, [], "repeated_calls", refused=not (rag_in_domain or business_ok))
++                continue
++
++            # Tidak ada panggilan alat: kandidat jawaban akhir.
++            answer = turn.text.strip()
++            if not (rag_in_domain or business_ok):
++                steps.append({"type": "Guardrail", "text": "Tidak ada bukti dari korpus/alat; jawaban ditolak."})
++                return self._finish(REFUSAL_TEXT, steps, retrieved, [], "refusal", refused=True)
++
++            cited = CITATION_RE.findall(answer)
++            invalid = sorted({c for c in cited if c not in retrieved})
++            missing = bool(retrieved) and not cited
++            if (invalid or missing) and not revised:
++                revised = True
++                msg = ("Sitasi tidak valid: " + ", ".join(invalid) + ". " if invalid else "Jawaban belum memuat sitasi. ")
++                msg += "Revisi jawaban. Gunakan hanya id dokumen dari hasil cari_kebijakan: " + ", ".join(sorted(retrieved)) + "."
++                steps.append({"type": "Guardrail", "text": msg})
++                history.append({"role": "user", "text": msg})
++                continue
++            warnings: list[str] = []
++            if invalid:
++                for c in invalid:
++                    answer = answer.replace(f"[{c}]", "")
++                warnings.append("Sitasi tidak terverifikasi dihapus: " + ", ".join(invalid))
++            if missing and not CITATION_RE.findall(answer):
++                warnings.append("Jawaban berbasis dokumen tanpa sitasi")
++            return self._finish(answer, steps, retrieved, warnings, "final")
++
++        return self._finish(STEP_LIMIT_TEXT, steps, retrieved, ["Batas langkah tercapai"], "max_steps")
++
++    @staticmethod
++    def _finish(answer, steps, retrieved, warnings, stopped_by, refused=False) -> AgentResult:
++        cited = [c for c in dict.fromkeys(CITATION_RE.findall(answer)) if c in retrieved]
++        sources = [{"doc_id": c, "title": retrieved[c]["title"], "source_url": retrieved[c]["source_url"]} for c in cited]
++        if sources:
++            answer += "\n\nSumber:\n" + "\n".join(f"- [{s['doc_id']}] {s['title']} - {s['source_url']}" for s in sources)
++        return AgentResult(answer, steps, sources, warnings, refused, stopped_by)
++
++
++# ---------------------------------------------------------------------------
++# Adaptor Gemini (google-genai). TIDAK diuji terhadap API nyata di sandbox pembuat.
++# ---------------------------------------------------------------------------
++
++class GeminiLLM:
++    def __init__(self, api_key: str | None = None, model: str = "gemini-2.5-flash", temperature: float = 0.1):
++        from google import genai
++        self._genai = genai
++        self.client = genai.Client(api_key=api_key) if api_key else genai.Client()
++        self.model, self.temperature = model, temperature
++
++    def _contents(self, history: list[dict]):
++        from google.genai import types
++        contents, pending = [], []
++        def flush():
++            nonlocal pending
++            if pending:
++                contents.append(types.Content(role="user", parts=pending))
++                pending = []
++        for m in history:
++            if m["role"] == "tool":
++                pending.append(types.Part.from_function_response(name=m["name"], response={"output": m["response"]}))
++                continue
++            flush()
++            if m["role"] == "user":
++                contents.append(types.Content(role="user", parts=[types.Part(text=m["text"])]))
++            else:
++                contents.append(m["raw"])
++        flush()
++        return contents
++
++    async def generate(self, history: list[dict], tool_specs: list[dict]) -> LLMTurn:
++        from google.genai import types
++        decls = [types.FunctionDeclaration(name=s["name"], description=s["description"],
++                                           parameters_json_schema=s["parameters"]) for s in tool_specs]
++        config = types.GenerateContentConfig(
++            system_instruction=SYSTEM_PROMPT, temperature=self.temperature,
++            tools=[types.Tool(function_declarations=decls)],
++            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
++        )
++        resp = await self.client.aio.models.generate_content(model=self.model, contents=self._contents(history), config=config)
++        content = resp.candidates[0].content
++        parts = content.parts or []
++        text = "".join(p.text for p in parts if p.text and not getattr(p, "thought", False))
++        calls = [ToolCall(p.function_call.name, dict(p.function_call.args or {})) for p in parts if p.function_call]
++        return LLMTurn(text=text, tool_calls=calls, raw=content)
+diff -urN '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.git' a/src/agent/business_tools.py b/src/agent/business_tools.py
+--- a/src/agent/business_tools.py	1970-01-01 07:00:00.000000000 +0700
++++ b/src/agent/business_tools.py	2026-12-12 10:08:06.319691181 +0700
+@@ -0,0 +1,157 @@
++"""Alat bisnis murni (tanpa MCP) yang membungkus modul Milestone 1-2 dan basis data SQLite simulasi.
++
++Semua validasi argumen ada di sini, sehingga dapat diuji tanpa server MCP. Data stok dan pesanan
++adalah DATA SIMULASI untuk keperluan tugas (bukan data marketplace nyata).
++"""
++
++from __future__ import annotations
++
++import re
++import sqlite3
++from dataclasses import asdict
++
++from csp.cart_solver import Offer, solve_cart
++from knowledge.catalog_loader import load_cart_catalog
++from search.price_search import CITY_COORDS, a_star_search
++
++MAX_ITEMS = 10
++MAX_BUDGET_RIBU = 1_000_000
++MAX_DEADLINE_DAYS = 30
++ORDER_ID_RE = re.compile(r"^SS-\d{4}$")
++
++# Data simulasi (ditandai jelas di keluaran alat).
++STOCK_SEED: dict[tuple[str, str], int] = {
++    ("Laptop", "TokoAndi"): 4, ("Laptop", "GadgetPro"): 0, ("Laptop", "MegaStore"): 2,
++    ("Mouse", "TokoAndi"): 25, ("Mouse", "BudiElektronik"): 12, ("Mouse", "MegaStore"): 0,
++    ("Keyboard", "GadgetPro"): 7, ("Keyboard", "BudiElektronik"): 9, ("Keyboard", "MegaStore"): 3,
++}
++ORDERS_SEED = [
++    ("SS-1001", "Laptop", "TokoAndi", 1, "DIKIRIM", "Semarang"),
++    ("SS-1002", "Mouse", "BudiElektronik", 2, "DIPROSES", "Yogyakarta"),
++    ("SS-1003", "Keyboard", "MegaStore", 1, "SELESAI", "Surabaya"),
++    ("SS-1004", "Laptop", "MegaStore", 1, "DIBATALKAN", "Surabaya"),
++]
++SIM_NOTE = "Data simulasi untuk tugas, bukan data marketplace nyata."
++
++
++class ToolInputError(ValueError):
++    """Argumen alat tidak valid. Pesannya ditulis agar agen dapat memperbaiki panggilan."""
++
++    code = "INVALID_ARGUMENT"
++
++
++def _match(value: str, options: list[str], label: str) -> str:
++    if not isinstance(value, str) or not value.strip():
++        raise ToolInputError(f"{label} wajib berupa teks tidak kosong. Pilihan: {', '.join(sorted(options))}")
++    for opt in options:
++        if opt.lower() == value.strip().lower():
++            return opt
++    raise ToolInputError(f"{label} '{value}' tidak dikenal. Pilihan yang valid: {', '.join(sorted(options))}")
++
++
++def _positive_int(value, label: str, maximum: int) -> int:
++    if isinstance(value, bool) or not isinstance(value, int):
++        raise ToolInputError(f"{label} harus bilangan bulat, bukan {type(value).__name__}")
++    if not 1 <= value <= maximum:
++        raise ToolInputError(f"{label} harus antara 1 dan {maximum}, diterima {value}")
++    return value
++
++
++# ---------------------------------------------------------------------------
++# Basis data SQLite simulasi
++# ---------------------------------------------------------------------------
++
++class StoreDB:
++    def __init__(self, path: str = ":memory:", catalog: dict[str, list[Offer]] | None = None):
++        self.conn = sqlite3.connect(path, check_same_thread=False)
++        self.conn.row_factory = sqlite3.Row
++        self.catalog = catalog if catalog is not None else load_cart_catalog()
++        self._init_schema()
++
++    def _init_schema(self) -> None:
++        c = self.conn
++        c.execute("CREATE TABLE IF NOT EXISTS stock (product TEXT, seller TEXT, qty INTEGER, PRIMARY KEY (product, seller))")
++        c.execute(
++            "CREATE TABLE IF NOT EXISTS orders (order_id TEXT PRIMARY KEY, product TEXT, seller TEXT, "
++            "qty INTEGER, status TEXT, current_city TEXT)"
++        )
++        if c.execute("SELECT COUNT(*) FROM stock").fetchone()[0] == 0:
++            for product, offers in self.catalog.items():
++                for o in offers:
++                    c.execute("INSERT INTO stock VALUES (?,?,?)", (product, o.seller, STOCK_SEED.get((product, o.seller), 0)))
++        if c.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0:
++            c.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?)", ORDERS_SEED)
++        c.commit()
++
++    def check_stock(self, product: str, seller: str | None = None) -> dict:
++        products = list(self.catalog)
++        product = _match(product, products, "product")
++        sellers = sorted({o.seller for o in self.catalog[product]})
++        if seller is not None:
++            seller = _match(seller, sellers, "seller")
++        rows = self.conn.execute("SELECT seller, qty FROM stock WHERE product=? ORDER BY seller", (product,)).fetchall()
++        items = [{"seller": r["seller"], "stock": r["qty"], "available": r["qty"] > 0} for r in rows if seller in (None, r["seller"])]
++        return {"product": product, "items": items, "note": SIM_NOTE}
++
++    def order_status(self, order_id: str) -> dict:
++        if not isinstance(order_id, str) or not ORDER_ID_RE.match(order_id.strip().upper()):
++            raise ToolInputError("order_id harus berformat SS-XXXX (empat digit), contoh: SS-1001")
++        oid = order_id.strip().upper()
++        row = self.conn.execute("SELECT * FROM orders WHERE order_id=?", (oid,)).fetchone()
++        if row is None:
++            return {"order_id": oid, "found": False, "note": SIM_NOTE}
++        return {"order_id": oid, "found": True, "product": row["product"], "seller": row["seller"], "qty": row["qty"],
++                "status": row["status"], "current_city": row["current_city"], "note": SIM_NOTE}
++
++
++# ---------------------------------------------------------------------------
++# Pembungkus Milestone 1 (A*) dan Milestone 2 (CSP)
++# ---------------------------------------------------------------------------
++
++def search_cheapest_route(goal_city: str) -> dict:
++    """A* (Milestone 1): total biaya termurah membeli produk simulasi dan mengirimkannya ke kota tujuan."""
++    city = _match(goal_city, list(CITY_COORDS), "goal_city")
++    path, cost, expanded = a_star_search(city)
++    if path is None:
++        return {"goal_city": city, "found": False}
++    return {"goal_city": city, "found": True, "path": path, "total_cost_ribu": cost,
++            "nodes_expanded": expanded, "unit": "ribuan Rupiah", "note": SIM_NOTE}
++
++
++def optimize_cart(items: list[str], budget_ribu: int, deadline_days: int,
++                  exclude: list[str] | None = None, catalog: dict[str, list[Offer]] | None = None) -> dict:
++    """CSP (Milestone 2): pilih penjual per produk dengan total biaya terendah di bawah anggaran dan tenggat."""
++    catalog = catalog if catalog is not None else load_cart_catalog()
++    if not isinstance(items, list) or not items:
++        raise ToolInputError(f"items harus berupa daftar nama produk (tidak kosong). Produk tersedia: {', '.join(catalog)}")
++    if len(items) > MAX_ITEMS:
++        raise ToolInputError(f"items maksimal {MAX_ITEMS} produk")
++    products = [_match(p, list(catalog), "produk") for p in items]
++    if len(set(products)) != len(products):
++        raise ToolInputError("items tidak boleh berisi produk yang sama dua kali")
++    budget = _positive_int(budget_ribu, "budget_ribu", MAX_BUDGET_RIBU)
++    deadline = _positive_int(deadline_days, "deadline_days", MAX_DEADLINE_DAYS)
++
++    excluded: set[tuple[str, str]] = set()
++    for e in exclude or []:
++        if not isinstance(e, str) or ":" not in e:
++            raise ToolInputError("exclude harus berisi teks berformat 'Produk:Penjual', contoh 'Laptop:GadgetPro'")
++        p, s = (x.strip() for x in e.split(":", 1))
++        p = _match(p, list(catalog), "produk pada exclude")
++        s = _match(s, sorted({o.seller for o in catalog[p]}), f"penjual untuk {p} pada exclude")
++        excluded.add((p, s))
++    sub = {p: [o for o in catalog[p] if (p, o.seller) not in excluded] for p in products}
++    if any(not offers for offers in sub.values()):
++        return {"status": "infeasible", "reason": "Semua penjual untuk suatu produk dikecualikan"}
++
++    result = solve_cart(sub, budget, deadline)
++    if result["status"] != "optimal":
++        return {"status": "infeasible", "reason": result["reason"]}
++    return {
++        "status": "optimal",
++        "assignment": {p: asdict(o) for p, o in result["assignment"].items()},
++        "total_cost_ribu": result["total_cost"],
++        "nodes_visited": result["nodes_visited"],
++        "unit": "ribuan Rupiah",
++        "note": SIM_NOTE + " Biaya sudah termasuk ongkir menurut aturan Milestone 2; stok belum diperiksa.",
++    }
+diff -urN '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.git' a/src/agent/mcp_server.py b/src/agent/mcp_server.py
+--- a/src/agent/mcp_server.py	1970-01-01 07:00:00.000000000 +0700
++++ b/src/agent/mcp_server.py	2026-12-12 10:08:06.319705626 +0700
+@@ -0,0 +1,61 @@
++"""Server alat bisnis berbasis FastMCP (Milestone 4).
++
++Jalankan sebagai server stdio:  uv run python src/agent/mcp_server.py
++Setiap alat mengembalikan objek terstruktur. Kesalahan argumen TIDAK membuat server crash: alat
++mengembalikan {"ok": false, "error_code": ..., "message": ...} agar agen dapat memperbaiki panggilannya.
++"""
++
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++if str(ROOT / "src") not in sys.path:
++    sys.path.insert(0, str(ROOT / "src"))
++
++from fastmcp import FastMCP  # noqa: E402
++
++from agent import business_tools as bt  # noqa: E402
++
++
++def _safe(fn, **kwargs) -> dict:
++    try:
++        return {"ok": True, **fn(**kwargs)}
++    except bt.ToolInputError as e:
++        return {"ok": False, "error_code": e.code, "message": str(e)}
++    except Exception:  # noqa: BLE001 - jangan bocorkan traceback ke agen
++        return {"ok": False, "error_code": "INTERNAL_ERROR", "message": "Terjadi kesalahan internal pada alat."}
++
++
++def create_server(db: bt.StoreDB | None = None) -> FastMCP:
++    db = db or bt.StoreDB()
++    mcp = FastMCP("SmartStore AI Tools")
++
++    @mcp.tool
++    def cari_rute_termurah(kota_tujuan: str) -> dict:
++        """Cari total biaya termurah (harga produk + biaya distribusi) untuk mengirim produk ke kota tujuan memakai algoritma A* (Milestone 1). kota_tujuan: Jakarta, Bandung, Semarang, Surabaya, Yogyakarta, atau Malang."""
++        return _safe(bt.search_cheapest_route, goal_city=kota_tujuan)
++
++    @mcp.tool
++    def optimasi_keranjang(produk: list[str], anggaran_ribu: int, tenggat_hari: int, kecualikan: list[str] | None = None) -> dict:
++        """Pilih penjual untuk tiap produk dengan total biaya terendah (termasuk ongkir) di bawah anggaran (ribuan Rupiah) dan tenggat pengiriman (hari) memakai CSP (Milestone 2). Produk tersedia: Laptop, Mouse, Keyboard. kecualikan: daftar 'Produk:Penjual' yang tidak boleh dipilih (misalnya stok habis). Stok tidak diperiksa otomatis."""
++        return _safe(bt.optimize_cart, items=produk, budget_ribu=anggaran_ribu, deadline_days=tenggat_hari, exclude=kecualikan)
++
++    @mcp.tool
++    def cek_stok(produk: str, penjual: str | None = None) -> dict:
++        """Cek stok produk (Laptop, Mouse, atau Keyboard) pada basis data. Jika penjual tidak diisi, tampilkan semua penjual."""
++        return _safe(db.check_stock, product=produk, seller=penjual)
++
++    @mcp.tool
++    def status_pesanan(id_pesanan: str) -> dict:
++        """Cek status pesanan berdasarkan ID berformat SS-XXXX, contoh SS-1001."""
++        return _safe(db.order_status, order_id=id_pesanan)
++
++    return mcp
++
++
++mcp = create_server()
++
++if __name__ == "__main__":
++    mcp.run()
+diff -urN '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.git' a/tests/test_agent.py b/tests/test_agent.py
+--- a/tests/test_agent.py	1970-01-01 07:00:00.000000000 +0700
++++ b/tests/test_agent.py	2026-12-12 10:08:06.320325345 +0700
+@@ -0,0 +1,272 @@
++"""Tes Milestone 4 dengan LLM tiruan (skrip deterministik). Tidak memanggil Gemini nyata."""
++import asyncio
++import sys
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
++
++from agent import business_tools as bt  # noqa: E402
++from agent.agent_core import (  # noqa: E402
++    REFUSAL_TEXT, LLMTurn, RagTool, ReActAgent, ToolCall, ToolRouter,
++)
++
++# ---------------------------------------------------------------- alat bisnis
++
++
++def test_route_valid_and_case_insensitive():
++    r = bt.search_cheapest_route("bandung")
++    assert r["found"] and r["goal_city"] == "Bandung" and r["total_cost_ribu"] > 0
++
++
++@pytest.mark.parametrize("city", ["Bandung Raya", "", None, 5])
++def test_route_invalid_city(city):
++    with pytest.raises(bt.ToolInputError):
++        bt.search_cheapest_route(city)
++
++
++def test_cart_optimal_and_exclude():
++    base = bt.optimize_cart(["Laptop", "Mouse"], 5000, 5)
++    assert base["status"] == "optimal"
++    other = bt.optimize_cart(["Laptop", "Mouse"], 5000, 5, exclude=["Laptop:" + base["assignment"]["Laptop"]["seller"]])
++    assert other["assignment"]["Laptop"]["seller"] != base["assignment"]["Laptop"]["seller"]
++    assert other["total_cost_ribu"] >= base["total_cost_ribu"]
++
++
++@pytest.mark.parametrize("kwargs", [
++    dict(items=[], budget_ribu=100, deadline_days=3),
++    dict(items=["TV"], budget_ribu=100, deadline_days=3),
++    dict(items=["Mouse", "mouse"], budget_ribu=100, deadline_days=3),
++    dict(items=["Mouse"], budget_ribu="100", deadline_days=3),
++    dict(items=["Mouse"], budget_ribu=True, deadline_days=3),
++    dict(items=["Mouse"], budget_ribu=-5, deadline_days=3),
++    dict(items=["Mouse"], budget_ribu=100, deadline_days=999),
++    dict(items=["Mouse"], budget_ribu=100, deadline_days=3, exclude=["Mouse"]),
++    dict(items=["Mouse"], budget_ribu=100, deadline_days=3, exclude=["Mouse:Tidakada"]),
++])
++def test_cart_invalid_arguments(kwargs):
++    with pytest.raises(bt.ToolInputError):
++        bt.optimize_cart(**kwargs)
++
++
++def test_cart_infeasible_is_structured_not_exception():
++    r = bt.optimize_cart(["Laptop"], 1, 1)
++    assert r["status"] == "infeasible" and r["reason"]
++
++
++def test_stock_and_orders():
++    db = bt.StoreDB()
++    laptop = {i["seller"]: i["stock"] for i in db.check_stock("laptop")["items"]}
++    assert laptop["GadgetPro"] == 0 and laptop["TokoAndi"] > 0
++    assert len(db.check_stock("Laptop", "TokoAndi")["items"]) == 1
++    assert db.order_status("ss-1001")["status"] == "DIKIRIM"
++    assert db.order_status("SS-9999")["found"] is False
++    for bad in ["1001", "SS-1", "SS-1001; DROP TABLE orders", None]:
++        with pytest.raises(bt.ToolInputError):
++            db.order_status(bad)
++    assert db.order_status("SS-1002")["found"]  # tabel masih utuh
++
++
++# ---------------------------------------------------------------- server MCP
++
++
++def test_mcp_tools_listed_and_errors_are_structured():
++    pytest.importorskip("fastmcp")
++    from fastmcp import Client
++    from agent.mcp_server import create_server
++
++    async def go():
++        async with Client(create_server()) as c:
++            names = {t.name for t in await c.list_tools()}
++            ok = await c.call_tool("cek_stok", {"produk": "Laptop"}, raise_on_error=False)
++            bad = await c.call_tool("status_pesanan", {"id_pesanan": "xx"}, raise_on_error=False)
++            wrong_type = await c.call_tool("optimasi_keranjang", {"produk": ["Mouse"], "anggaran_ribu": "banyak", "tenggat_hari": 3}, raise_on_error=False)
++            return names, ok, bad, wrong_type
++
++    names, ok, bad, wrong_type = asyncio.run(go())
++    assert names == {"cari_rute_termurah", "optimasi_keranjang", "cek_stok", "status_pesanan"}
++    assert ok.structured_content["ok"] is True
++    assert bad.structured_content["ok"] is False and bad.structured_content["error_code"] == "INVALID_ARGUMENT"
++    assert wrong_type.is_error or wrong_type.structured_content.get("ok") is False  # ditolak skema atau validasi
++
++
++# ---------------------------------------------------------------- agen ReAct
++
++
++class FakeLLM:
++    def __init__(self, script):
++        self.script, self.calls = list(script), 0
++
++    async def generate(self, history, tool_specs):
++        self.calls += 1
++        item = self.script.pop(0) if self.script else self.script_last
++        self.script_last = item
++        return item(history) if callable(item) else item
++
++
++def T(text="", *calls):
++    return LLMTurn(text=text, tool_calls=[ToolCall(n, a) for n, a in calls])
++
++
++class FakeRetriever:
++    def __init__(self, in_domain=True):
++        self.in_domain = in_domain
++        self.last = None
++
++    def retrieve(self, query, k=5, where=None, dedupe_docs=False):
++        self.last = (query, k, where)
++        hit = SimpleNamespace(
++            text="Retur barang rusak diajukan maksimal 3 hari setelah barang diterima.", similarity=0.91,
++            metadata={"doc_id": "REG001", "title": "Kebijakan Retur Tokopedia", "section": "Retur", "source_url": "https://example.test/retur"})
++        return SimpleNamespace(query=query, hits=[hit] if self.in_domain else [], top_score=0.9, in_domain=self.in_domain)
++
++
++class LocalBackend:
++    """Backend alat bisnis tanpa MCP agar tes agen tidak bergantung pada fastmcp."""
++    def __init__(self):
++        self.db = bt.StoreDB()
++
++    async def list_specs(self):
++        return [{"name": n, "description": n, "parameters": {"type": "object", "properties": {}}}
++                for n in ("cari_rute_termurah", "optimasi_keranjang", "cek_stok", "status_pesanan")]
++
++    async def call(self, name, args):
++        try:
++            if name == "cek_stok":
++                return {"ok": True, **self.db.check_stock(args["produk"], args.get("penjual"))}
++            if name == "status_pesanan":
++                return {"ok": True, **self.db.order_status(args["id_pesanan"])}
++            if name == "cari_rute_termurah":
++                return {"ok": True, **bt.search_cheapest_route(args["kota_tujuan"])}
++            if name == "optimasi_keranjang":
++                return {"ok": True, **bt.optimize_cart(args["produk"], args["anggaran_ribu"], args["tenggat_hari"], args.get("kecualikan"))}
++        except bt.ToolInputError as e:
++            return {"ok": False, "error_code": "INVALID_ARGUMENT", "message": str(e)}
++
++
++def make_agent(script, in_domain=True, **kw):
++    llm = FakeLLM(script)
++    retr = FakeRetriever(in_domain)
++    return ReActAgent(llm, ToolRouter(LocalBackend(), RagTool(retr)), **kw), llm, retr
++
++
++def run(agent, q="tanya"):
++    return asyncio.run(agent.run(q))
++
++
++def test_multi_step_cart_stock_replan_and_policy_citation():
++    script = [
++        T("Cari keranjang termurah", ("optimasi_keranjang", {"produk": ["Laptop", "Mouse"], "anggaran_ribu": 5000, "tenggat_hari": 5})),
++        T("Cek stok laptop", ("cek_stok", {"produk": "Laptop", "penjual": "GadgetPro"})),
++        T("Stok 0, ulangi tanpa GadgetPro", ("optimasi_keranjang", {"produk": ["Laptop", "Mouse"], "anggaran_ribu": 5000, "tenggat_hari": 5, "kecualikan": ["Laptop:GadgetPro"]})),
++        T("Cek kebijakan retur", ("cari_kebijakan", {"pertanyaan": "retur barang rusak", "platform": "tokopedia"})),
++        T("Laptop dari TokoAndi. Retur barang rusak maksimal 3 hari [REG001]."),
++    ]
++    agent, llm, retr = make_agent(script)
++    r = run(agent)
++    assert r.stopped_by == "final" and not r.refused and r.warnings == []
++    assert [s["name"] for s in r.steps] == ["optimasi_keranjang", "cek_stok", "optimasi_keranjang", "cari_kebijakan"]
++    assert retr.last[2] == {"platform": "tokopedia"}
++    assert "Sumber:" in r.answer and "https://example.test/retur" in r.answer
++    assert r.sources[0]["doc_id"] == "REG001"
++    assert "Thought" in r.format_transcript("q")
++
++
++def test_self_correction_after_invalid_argument():
++    script = [
++        T("", ("cari_rute_termurah", {"kota_tujuan": "Bandung Raya"})),
++        T("Perbaiki nama kota", ("cari_rute_termurah", {"kota_tujuan": "Bandung"})),
++        T("Total biaya termurah ke Bandung sudah dihitung (data simulasi)."),
++    ]
++    r = run(make_agent(script)[0])
++    assert [s["ok"] for s in r.steps] == [False, True]
++    assert r.stopped_by == "final" and not r.refused
++
++
++def test_ood_question_is_refused_even_if_model_answers_directly():
++    agent, _, _ = make_agent([T("Presidennya adalah ...")])
++    r = run(agent)
++    assert r.refused and r.stopped_by == "refusal" and REFUSAL_TEXT in r.answer
++
++
++def test_ood_after_rag_not_in_domain_is_refused():
++    script = [T("", ("cari_kebijakan", {"pertanyaan": "presiden amerika"})), T("Joe Biden.")]
++    r = run(make_agent(script, in_domain=False)[0])
++    assert r.refused
++
++
++def test_invalid_citation_triggers_revision_then_passes():
++    script = [
++        T("", ("cari_kebijakan", {"pertanyaan": "retur"})),
++        T("Retur 7 hari [XXX999]."),
++        T("Retur barang rusak maksimal 3 hari [REG001]."),
++    ]
++    agent, llm, _ = make_agent(script)
++    r = run(agent)
++    assert r.warnings == [] and "XXX999" not in r.answer and llm.calls == 3
++    assert any(s["type"] == "Guardrail" for s in r.steps)
++
++
++def test_persistently_invalid_citation_is_stripped_with_warning():
++    bad = T("Retur 7 hari [XXX999].")
++    script = [T("", ("cari_kebijakan", {"pertanyaan": "retur"})), bad, bad]
++    r = run(make_agent(script)[0])
++    assert "XXX999" not in r.answer and any("XXX999" in w for w in r.warnings)
++
++
++def test_missing_citation_gets_one_revision():
++    script = [T("", ("cari_kebijakan", {"pertanyaan": "retur"})), T("Retur 3 hari."), T("Retur 3 hari [REG001].")]
++    r = run(make_agent(script)[0])
++    assert r.sources and r.warnings == []
++
++
++def test_loop_is_stopped_by_max_steps():
++    call = T("", ("cek_stok", {"produk": "Mouse"}))
++    agent, llm, _ = make_agent([call] * 20, max_steps=4, max_repeat=99)
++    r = run(agent)
++    assert r.stopped_by == "max_steps" and llm.calls == 4
++
++
++def test_identical_repeated_calls_are_blocked():
++    call = T("", ("cek_stok", {"produk": "Mouse"}))
++    agent, llm, _ = make_agent([call] * 20, max_steps=10)
++    r = run(agent)
++    assert r.stopped_by == "repeated_calls"
++    assert any("REPEATED_CALL" in s["observation_summary"] for s in r.steps)
++    assert llm.calls < 10
++
++
++def test_unknown_tool_and_bad_args_do_not_crash():
++    script = [T("", ("alat_gaib", {})), T("", ("cari_kebijakan", {"pertanyaan": "x", "k": 99})),
++              T("", ("cari_kebijakan", {"pertanyaan": "x", "aneh": 1})), T("", ("cek_stok", {"produk": "Mouse"})),
++              T("Stok Mouse tersedia (data simulasi).")]
++    r = run(make_agent(script)[0])
++    assert [s["ok"] for s in r.steps] == [False, False, False, True]
++    assert r.stopped_by == "final"
++
++
++def test_order_status_not_found_is_valid_evidence():
++    script = [T("", ("status_pesanan", {"id_pesanan": "SS-9999"})), T("Pesanan SS-9999 tidak ditemukan.")]
++    r = run(make_agent(script)[0])
++    assert not r.refused
++
++
++def test_real_mcp_backend_end_to_end_with_fake_llm():
++    pytest.importorskip("fastmcp")
++    from agent.agent_core import McpToolBackend
++    from agent.mcp_server import create_server
++
++    async def go():
++        async with McpToolBackend(create_server()) as backend:
++            llm = FakeLLM([
++                T("", ("cek_stok", {"produk": "Laptop"})),
++                T("", ("status_pesanan", {"id_pesanan": "xx"})),
++                T("", ("status_pesanan", {"id_pesanan": "SS-1001"})),
++                T("Pesanan SS-1001 berstatus DIKIRIM (data simulasi)."),
++            ])
++            return await ReActAgent(llm, ToolRouter(backend, None)).run("q")
++
++    r = asyncio.run(go())
++    assert [s["ok"] for s in r.steps] == [True, False, True] and r.stopped_by == "final"
