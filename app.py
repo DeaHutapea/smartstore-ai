@@ -144,7 +144,16 @@ def render_status(tracker: ToolStatus, conn: dict) -> str:
     return "".join(parts) + '<div class="ss-muted" style="margin-top:8px">Alat yang dipanggil agen</div>' + "".join(rows)
 
 
-def render_trace(steps: list[dict], running: str | None = None) -> str:
+def render_timing(t: dict | None) -> str:
+    """Satu baris ringkasan latensi per komponen (Tracing Lapis 5)."""
+    if not t:
+        return ""
+    tok = f" · token {t['tokens_in']}→{t['tokens_out']}" if t.get("tokens_in") or t.get("tokens_out") else ""
+    return (f'<div class="ss-card ss-muted">⏱️ Total {t["total_ms"]} ms · LLM {t["llm_ms"]} ms ({t["llm_calls"]}×) · '
+            f'Retrieval {t["retrieval_ms"]} ms · MCP {t["mcp_ms"]} ms{tok}</div>')
+
+
+def render_trace(steps: list[dict], running: str | None = None, timing: dict | None = None) -> str:
     if not steps and not running:
         return '<div class="ss-muted">Belum ada langkah. Ajukan pertanyaan untuk melihat jejak penalaran agen.</div>'
     out = ['<div class="ss-trace">']
@@ -166,6 +175,7 @@ def render_trace(steps: list[dict], running: str | None = None) -> str:
             )
     if running:
         out.append(f'<div class="ss-card"><span class="ss-dot ss-run"></span>{esc(running)}</div>')
+    out.append(render_timing(timing))
     out.append("</div>")
     return "".join(out)
 
@@ -340,8 +350,15 @@ async def chat_turn(state: AppState, message: str, ctx: list[dict], tracker: Too
         yield {"phase": "error", "error": "Server alat (MCP) tidak dapat dihubungi. Tekan 'Hubungkan ulang MCP' lalu coba lagi."}
         return
 
+    from agent.observability import TraceRecorder, default_logger
+    recorder = TraceRecorder(message, logger=default_logger(), model=getattr(getattr(agent, "llm", None), "model", None))
     queue: asyncio.Queue = asyncio.Queue()
-    task = asyncio.ensure_future(asyncio.wait_for(agent.run(message, history=ctx, on_event=queue.put_nowait), RUN_TIMEOUT_S))
+
+    def fan_out(ev: dict) -> None:           # satu peristiwa -> antrean UI + perekam jejak/latensi
+        recorder(ev)
+        queue.put_nowait(ev)
+
+    task = asyncio.ensure_future(asyncio.wait_for(agent.run(message, history=ctx, on_event=fan_out), RUN_TIMEOUT_S))
     steps: list[dict] = []
     running = "Agen sedang berpikir..."
     try:
@@ -369,13 +386,15 @@ async def chat_turn(state: AppState, message: str, ctx: list[dict], tracker: Too
             if isinstance(e, (KeyboardInterrupt, SystemExit)):
                 raise
             print("[app] agen gagal:", type(e).__name__, redact(e)[:300], file=sys.stderr)
+            recorder.finish(error=type(e).__name__)
             yield {"phase": "error", "error": friendly_error(e), "steps": steps}
             return
         for partial in chunk_answer(result.answer):
             yield {"phase": "streaming", "partial": partial, "steps": steps}
             if stream_delay:
                 await asyncio.sleep(stream_delay)
-        yield {"phase": "done", "result": result, "steps": steps}
+        timing = recorder.finish(result)
+        yield {"phase": "done", "result": result, "steps": steps, "timing": timing}
     finally:
         tracker.settle()
         if not task.done():
@@ -487,7 +506,7 @@ def build_ui(state: AppState, tracker: ToolStatus):
                         final += "\n\n⚠️ Peringatan: " + "; ".join(res.warnings)
                     chat[-1]["content"] = final
                     context = update_context(context, message, res.answer)
-                    yield (chat, gr.update(value="", interactive=True), context, render_trace(ev["steps"]),
+                    yield (chat, gr.update(value="", interactive=True), context, render_trace(ev["steps"], timing=ev.get("timing")),
                            render_sources(res), status_html(), gr.update(interactive=True))
                     return
                 else:  # error

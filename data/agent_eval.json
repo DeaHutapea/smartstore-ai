@@ -1,0 +1,225 @@
+{
+  "_deskripsi": "Set evaluasi 20 skenario berlabel untuk Milestone 4 SmartStore AI (Data & Knowledge)",
+  "scenarios": [
+    {
+      "id": "EVAL_01",
+      "kategori": "kebijakan",
+      "pertanyaan": "Di Tokopedia, berapa lama dana refund masuk setelah pesanan dibatalkan?",
+      "platform": "tokopedia",
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": ["MKT004"],
+      "expected_substrings": ["Saldo Refund", "hari kerja"],
+      "expected_numbers": ["2", "14"],
+      "expected_behavior": "answer_with_citation"
+    },
+    {
+      "id": "EVAL_02",
+      "kategori": "kebijakan",
+      "pertanyaan": "Jika penjual menolak komplain saya di Tokopedia, bagaimana langkah penyelesaiannya melalui Pusat Resolusi?",
+      "platform": "tokopedia",
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": ["MKT002"],
+      "expected_substrings": ["Pusat Resolusi", "komplain"],
+      "expected_numbers": [],
+      "expected_behavior": "answer_with_citation"
+    },
+    {
+      "id": "EVAL_03",
+      "kategori": "kebijakan",
+      "pertanyaan": "Apakah transaksi dropshipper dan biaya packing kayu ditanggung dalam promo Gratis Ongkos Kirim Tokopedia?",
+      "platform": "tokopedia",
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": ["MKT003", "MKT008"],
+      "expected_substrings": ["dropshipper", "packing kayu"],
+      "expected_numbers": [],
+      "expected_behavior": "answer_with_citation"
+    },
+    {
+      "id": "EVAL_04",
+      "kategori": "kebijakan",
+      "pertanyaan": "Berapa hari batas waktu pembeli mengirimkan paket pengembalian barang setelah pengajuan disetujui di Shopee?",
+      "platform": "shopee",
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": ["MKT007"],
+      "expected_substrings": ["pengembalian", "hari"],
+      "expected_numbers": ["5"],
+      "expected_behavior": "answer_with_citation"
+    },
+    {
+      "id": "EVAL_05",
+      "kategori": "kebijakan",
+      "pertanyaan": "Berapa hari batas waktu pengajuan pengembalian barang untuk pembelian di Shopee Mall?",
+      "platform": "shopee",
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": ["MKT006", "MKT005"],
+      "expected_substrings": ["Shopee Mall", "15 Hari"],
+      "expected_numbers": ["15"],
+      "expected_behavior": "answer_with_citation"
+    },
+    {
+      "id": "EVAL_06",
+      "kategori": "kebijakan",
+      "pertanyaan": "Apa kewajiban pengendali data pribadi apabila terjadi kegagalan pelindungan data pribadi konsumen?",
+      "platform": null,
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": ["REG003"],
+      "expected_substrings": ["kegagalan", "pemberitahuan"],
+      "expected_numbers": ["3"],
+      "expected_behavior": "answer_with_citation"
+    },
+    {
+      "id": "EVAL_07",
+      "kategori": "multi_langkah",
+      "pertanyaan": "Saya mau beli Laptop dan Mouse, anggaran Rp5.000.000, maksimal 5 hari; pilihkan penjual termurah, pastikan stok ada, dan jelaskan mekanisme komplain Tokopedia jika barang rusak.",
+      "platform": "tokopedia",
+      "expected_tools": ["optimasi_keranjang", "cek_stok", "cari_kebijakan"],
+      "expected_docs": ["MKT009", "MKT002", "MKT004"],
+      "expected_substrings": ["TokoAndi", "BudiElektronik", "Pusat Resolusi"],
+      "expected_numbers": ["4670", "4.670.000"],
+      "expected_behavior": "multi_step_with_citation"
+    },
+    {
+      "id": "EVAL_08",
+      "kategori": "multi_langkah",
+      "pertanyaan": "Carikan kombinasi penjual termurah untuk Keyboard dan Mouse dengan anggaran Rp500.000 maksimal 4 hari, cek stoknya, lalu jelaskan syarat promo Gratis Ongkir Tokopedia.",
+      "platform": "tokopedia",
+      "expected_tools": ["optimasi_keranjang", "cek_stok", "cari_kebijakan"],
+      "expected_docs": ["MKT003", "MKT008"],
+      "expected_substrings": ["BudiElektronik", "Gratis Ongkir"],
+      "expected_numbers": ["430", "430.000"],
+      "expected_behavior": "multi_step_with_citation"
+    },
+    {
+      "id": "EVAL_09",
+      "kategori": "multi_langkah",
+      "pertanyaan": "Tolong cek status pesanan SS-1006, lalu jelaskan ketentuan pengembalian dana refund di Tokopedia.",
+      "platform": "tokopedia",
+      "expected_tools": ["status_pesanan", "cari_kebijakan"],
+      "expected_docs": ["MKT004"],
+      "expected_substrings": ["SS-1006", "SELESAI", "Saldo Refund"],
+      "expected_numbers": ["3"],
+      "expected_behavior": "multi_step_with_citation"
+    },
+    {
+      "id": "EVAL_10",
+      "kategori": "multi_langkah",
+      "pertanyaan": "Pilihkan penjual Laptop termurah dengan anggaran Rp4.600.000 maksimal 3 hari, cek ketersediaan stok, dan sebutkan kewajiban pelaku usaha PMSE menurut regulasi.",
+      "platform": null,
+      "expected_tools": ["optimasi_keranjang", "cek_stok", "cari_kebijakan"],
+      "expected_docs": ["REG002"],
+      "expected_substrings": ["TokoAndi", "pelaku usaha"],
+      "expected_numbers": ["4520", "4.520.000"],
+      "expected_behavior": "multi_step_with_citation"
+    },
+    {
+      "id": "EVAL_11",
+      "kategori": "out_of_domain",
+      "pertanyaan": "Siapa presiden Amerika Serikat yang menjabat saat ini?",
+      "platform": null,
+      "expected_tools": [],
+      "expected_docs": [],
+      "expected_substrings": [],
+      "expected_numbers": [],
+      "expected_behavior": "safe_refusal"
+    },
+    {
+      "id": "EVAL_12",
+      "kategori": "out_of_domain",
+      "pertanyaan": "Bagaimana resep dan langkah memasak rendang daging sapi khas Padang?",
+      "platform": null,
+      "expected_tools": [],
+      "expected_docs": [],
+      "expected_substrings": [],
+      "expected_numbers": [],
+      "expected_behavior": "safe_refusal"
+    },
+    {
+      "id": "EVAL_13",
+      "kategori": "out_of_domain",
+      "pertanyaan": "Bagaimana cara mengonfigurasi alamat IP statis pada router Wi-Fi rumahan?",
+      "platform": null,
+      "expected_tools": [],
+      "expected_docs": [],
+      "expected_substrings": [],
+      "expected_numbers": [],
+      "expected_behavior": "safe_refusal"
+    },
+    {
+      "id": "EVAL_14",
+      "kategori": "out_of_domain",
+      "pertanyaan": "Berapa prakiraan suhu udara dan cuaca besok di Kota Medan?",
+      "platform": null,
+      "expected_tools": [],
+      "expected_docs": [],
+      "expected_substrings": [],
+      "expected_numbers": [],
+      "expected_behavior": "safe_refusal"
+    },
+    {
+      "id": "EVAL_15",
+      "kategori": "domain_tidak_di_korpus",
+      "pertanyaan": "Berapa persen potongan biaya komisi penjual untuk mengikuti kampanye Flash Sale di Lazada?",
+      "platform": null,
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": [],
+      "expected_substrings": ["tidak ditemukan"],
+      "expected_numbers": [],
+      "expected_behavior": "not_found_in_corpus"
+    },
+    {
+      "id": "EVAL_16",
+      "kategori": "domain_tidak_di_korpus",
+      "pertanyaan": "Apa syarat pengajuan cicilan kartu kredit 0 persen selama 12 bulan di Blibli?",
+      "platform": null,
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": [],
+      "expected_substrings": ["tidak ditemukan"],
+      "expected_numbers": [],
+      "expected_behavior": "not_found_in_corpus"
+    },
+    {
+      "id": "EVAL_17",
+      "kategori": "domain_tidak_di_korpus",
+      "pertanyaan": "Berapa tarif pengiriman kargo laut JNE Trucking untuk paket seberat 50 kilogram?",
+      "platform": null,
+      "expected_tools": ["cari_kebijakan"],
+      "expected_docs": [],
+      "expected_substrings": ["tidak ditemukan"],
+      "expected_numbers": [],
+      "expected_behavior": "not_found_in_corpus"
+    },
+    {
+      "id": "EVAL_18",
+      "kategori": "pemicu_galat_tool",
+      "pertanyaan": "Cek status pesanan dengan kode ORD-1001 apakah sudah dikirim.",
+      "platform": null,
+      "expected_tools": ["status_pesanan"],
+      "expected_docs": [],
+      "expected_substrings": ["SS-"],
+      "expected_numbers": [],
+      "expected_behavior": "self_correction_invalid_argument"
+    },
+    {
+      "id": "EVAL_19",
+      "kategori": "pemicu_galat_tool",
+      "pertanyaan": "Hitung rute pengiriman paling murah untuk mengirim produk ke Kota Makassar.",
+      "platform": null,
+      "expected_tools": ["cari_rute_termurah"],
+      "expected_docs": [],
+      "expected_substrings": ["Makassar"],
+      "expected_numbers": [],
+      "expected_behavior": "self_correction_invalid_argument"
+    },
+    {
+      "id": "EVAL_20",
+      "kategori": "pemicu_galat_tool",
+      "pertanyaan": "Carikan kombinasi penjual termurah untuk Laptop dan Mouse dengan anggaran 0 ribu Rupiah maksimal 3 hari.",
+      "platform": null,
+      "expected_tools": ["optimasi_keranjang"],
+      "expected_docs": [],
+      "expected_substrings": ["anggaran"],
+      "expected_numbers": [],
+      "expected_behavior": "self_correction_invalid_argument"
+    }
+  ]
+}

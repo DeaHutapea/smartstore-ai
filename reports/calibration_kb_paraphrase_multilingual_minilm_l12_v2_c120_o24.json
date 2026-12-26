@@ -1,7 +1,7 @@
 {
   "model": "paraphrase-multilingual-MiniLM-L12-v2",
   "collection": "kb_paraphrase_multilingual_minilm_l12_v2_c120_o24",
-  "development_query_file": "data\\ood_calibration_queries.json",
+  "development_query_file": "data/ood_calibration_queries.json",
   "in_domain_count": 7,
   "out_of_domain_count": 7,
   "threshold": 0.617153,

@@ -123,7 +123,8 @@ def test_two_concurrent_sessions_do_not_mix():
 
         async def generate(self, history, tool_specs):
             await asyncio.sleep(0.01)
-            q = next(m["text"] for m in history if m.get("role") == "user" and m.get("text") in plan)
+            unwrap = lambda t: t.removeprefix("<<<USER_INPUT>>>\n").removesuffix("\n<<<END_USER_INPUT>>>")  # noqa: E731
+            q = next(unwrap(m["text"]) for m in history if m.get("role") == "user" and unwrap(m.get("text", "")) in plan)
             self.seen[q] = self.seen.get(q, 0) + 1
             if self.seen[q] == 1:
                 return T("cek", plan[q])

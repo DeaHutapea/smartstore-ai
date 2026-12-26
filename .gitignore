@@ -12,3 +12,8 @@ chroma_db/
 *.log
 /data/corpus/marketplace/
 /data/processed/
+
+# log observabilitas (jejak eksekusi lokal)
+logs/
+
+.coverage
