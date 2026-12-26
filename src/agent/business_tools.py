@@ -43,6 +43,8 @@ ORDERS_SEED = [
     ("SS-1002", "Mouse", "BudiElektronik", 2, "DIPROSES", "Yogyakarta"),
     ("SS-1003", "Keyboard", "MegaStore", 1, "SELESAI", "Surabaya"),
     ("SS-1004", "Laptop", "MegaStore", 1, "DIBATALKAN", "Surabaya"),
+    ("SS-1005", "Laptop", "MegaStore", 1, "DIKIRIM", "Bandung"),
+    ("SS-1006", "Mouse", "TokoAndi", 3, "SELESAI", "Malang"),
 ]
 SIM_NOTE = "Data simulasi untuk tugas, bukan data marketplace nyata."
 
@@ -89,7 +91,7 @@ def _match(value, options: list[str], label: str) -> str:
 
 
 def _bounded_int(value, label: str, minimum: int, maximum: int) -> int:
-    """Bilangan bulat dalam rentang. Float bulat (5000.0, lazim dari LLM) diterima; bool dan pecahan ditolak."""
+    """Bilangan bulat dalam rentang. Float bulat diterima; bool dan pecahan ditolak."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ToolInputError(f"{label} harus bilangan bulat, bukan {type(value).__name__}")
     if isinstance(value, float):

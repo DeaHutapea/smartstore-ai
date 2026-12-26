@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import app as ui  # noqa: E402
 from agent.agent_core import RagTool, ReActAgent, ToolRouter  # noqa: E402
 from test_agent import FakeLLM, FakeRetriever, LocalBackend, T  # noqa: E402
+from agent.guardrails import wrap_user_input  # noqa: E402
 
 
 class FakeState(ui.AppState):
@@ -41,7 +42,7 @@ def collect(state, message, ctx=None, tracker=None):
 
 CITED = [
     T("Cari kebijakan", ("cari_kebijakan", {"pertanyaan": "retur barang rusak", "platform": "tokopedia"})),
-    T("Retur barang rusak maksimal 3 hari [REG001]."),
+    T('Retur barang rusak maksimal 3 hari [REG001] "maksimal 3 hari setelah barang diterima".'),
 ]
 
 
@@ -155,9 +156,9 @@ def test_multi_turn_context_is_passed_and_trimmed():
     assert ctx[1]["role"] == "model" and "Sumber:" not in ctx[1]["text"]
     ev2, _ = collect(state, "kalau Mouse?", ctx)
     assert ev2[-1]["phase"] == "done"
-    assert seen["history"][0] == ("user", "syarat retur barang rusak?")
+    assert seen["history"][0] == ("user", wrap_user_input("syarat retur barang rusak?"))
     assert seen["history"][1][0] == "model" and "[REG001]" in seen["history"][1][1]
-    assert any(role == "user" and text == "kalau Mouse?" for role, text in seen["history"])
+    assert any(role == "user" and text == wrap_user_input("kalau Mouse?") for role, text in seen["history"])
     long_ctx = []
     for i in range(20):
         long_ctx = ui.update_context(long_ctx, f"q{i}", f"a{i}")

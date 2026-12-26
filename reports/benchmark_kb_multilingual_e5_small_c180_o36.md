@@ -1,6 +1,6 @@
 # Benchmark `kb_multilingual_e5_small_c180_o36`
 
-Model: `intfloat/multilingual-e5-small` · chunk=180 kata · overlap=36 · 302 chunk
+Model: `intfloat/multilingual-e5-small` · chunk=180 kata · overlap=36 · 306 chunk
 Ambang OOD dari kalibrasi data dev terpisah: **0.850**.
 
 | Tipe | n | Hit@1 | Hit@3 | MRR | Rata-rata skor top-1 |
@@ -9,7 +9,7 @@ Ambang OOD dari kalibrasi data dev terpisah: **0.850**.
 | ambiguous | 3 | 0.67 | 1.00 | 0.78 | 0.874 |
 | out_of_domain | 5 | – | – | – | 0.792 |
 
-**Hasil holdout dengan ambang dev** — in-domain diterima 11/11, out-of-domain ditolak 5/5.
+**Hasil set uji dengan ambang dev** — in-domain diterima 11/11, out-of-domain ditolak 5/5.
 Precision penolakan OOD=1.000, recall=1.000, F1=1.000.
 
 | ID | Tipe | Kueri | Top-1 | Skor | Ekspektasi | Rank |
@@ -31,4 +31,4 @@ Precision penolakan OOD=1.000, recall=1.000, F1=1.000.
 | Q15 | out_of_domain | Prakiraan cuaca besok di Medan | REG004 | 0.8163 | – | – |
 | Q16 | out_of_domain | Apa itu teori relativitas Einstein? | REG001 | 0.7725 | – | – |
 
-Catatan: angka OOD dihitung pada set evaluasi holdout. Ukuran set kecil, jadi hasil ini belum membuktikan generalisasi ke kueri produksi.
+Catatan: angka OOD dihitung pada set uji terpisah dari set dev kalibrasi. Ukuran set kecil, jadi hasil ini belum membuktikan generalisasi ke kueri produksi.

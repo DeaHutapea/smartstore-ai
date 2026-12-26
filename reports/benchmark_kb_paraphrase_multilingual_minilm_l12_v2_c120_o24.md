@@ -9,7 +9,7 @@ Ambang OOD dari kalibrasi data dev terpisah: **0.617**.
 | ambiguous | 3 | 0.33 | 0.67 | 0.57 | 0.702 |
 | out_of_domain | 5 | – | – | – | 0.209 |
 
-**Hasil holdout dengan ambang dev** — in-domain diterima 10/11, out-of-domain ditolak 5/5.
+**Hasil set uji dengan ambang dev** — in-domain diterima 10/11, out-of-domain ditolak 5/5.
 Precision penolakan OOD=0.833, recall=1.000, F1=0.909.
 
 | ID | Tipe | Kueri | Top-1 | Skor | Ekspektasi | Rank |
@@ -31,4 +31,4 @@ Precision penolakan OOD=0.833, recall=1.000, F1=0.909.
 | Q15 | out_of_domain | Prakiraan cuaca besok di Medan | REG004 | 0.3083 | – | – |
 | Q16 | out_of_domain | Apa itu teori relativitas Einstein? | REG003 | 0.212 | – | – |
 
-Catatan: angka OOD dihitung pada set evaluasi holdout. Ukuran set kecil, jadi hasil ini belum membuktikan generalisasi ke kueri produksi.
+Catatan: angka OOD dihitung pada set uji terpisah dari set dev kalibrasi. Ukuran set kecil, jadi hasil ini belum membuktikan generalisasi ke kueri produksi.

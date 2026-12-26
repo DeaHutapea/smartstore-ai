@@ -148,6 +148,24 @@ dataset marketplace eksternal.
 - [x] Streaming jawaban terverifikasi guardrail, accordion jejak ReAct (`<details>`), panel Sumber Rujukan, status alat MCP, dan sesi multi-turn
 
 
+## Keamanan, Observabilitas, dan Evaluasi (Proyek Akhir)
+
+- **Strict Delimiter Tags:** teks pengguna dibungkus `<<<USER_INPUT>>> ... <<<END_USER_INPUT>>>`; tag palsu di dalam teks
+  dinetralkan (`src/agent/guardrails.py`) dan prompt sistem menyatakan isi tag, dokumen, serta hasil alat hanyalah data.
+- **Log terstruktur dan tracing:** `logs/agent_trace.jsonl` (JSONL, tidak di-commit). Teks pertanyaan tidak dicatat, hanya
+  panjang dan hash (minimisasi data, UU PDP); kunci API disamarkan. Latensi per komponen (LLM, retrieval, MCP) dan token
+  tampil di panel jejak antarmuka. Atur lewat `SMARTSTORE_LOG` (`off` mematikan) dan `.env.example`.
+- **Evaluasi dengan model nyata** (butuh `GEMINI_API_KEY`; keluaran ke `reports/eval/`):
+
+```bash
+uv run python scripts/eval_judge.py --price-in <USD> --price-out <USD>   # LLM-as-a-Judge + latensi p50/p95 + biaya
+uv run python scripts/eval_injection.py                                  # uji prompt injection (9 serangan)
+```
+
+  Skenario berasal dari `data/agent_eval.json` (20 skenario). Harga token tidak diberi bawaan; ambil dari
+  ai.google.dev/gemini-api/docs/pricing (per 1 juta token). `scripts/eval_agent.py --mock` memakai LLM tiruan sehingga
+  mengukur alat dan guardrail, bukan perilaku model.
+
 ## Cara Menjalankan (Astral `uv`)
 
 ```bash
