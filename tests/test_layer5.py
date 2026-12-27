@@ -123,3 +123,15 @@ def test_eval_datasets_are_wellformed():
     assert sum(c["expect_refusal"] for c in cases) == 7          # 4 safe_refusal + 3 not_found_in_corpus
     inj = json.loads((ROOT / "data/eval/injection_cases.json").read_text(encoding="utf-8"))
     assert inj["canary"] and all(c["serangan"] for c in inj["cases"])
+
+
+def test_eval_common_build_retriever_unpacks_tuple_and_exits_when_missing(monkeypatch):
+    import pytest
+    import app
+    import eval_common as C
+    sentinel = object()
+    monkeypatch.setattr(app, "build_retriever", lambda: (sentinel, "ok"))
+    assert C.build_retriever() is sentinel
+    monkeypatch.setattr(app, "build_retriever", lambda: (None, "koleksi kosong"))
+    with pytest.raises(SystemExit):
+        C.build_retriever()

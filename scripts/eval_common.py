@@ -22,8 +22,12 @@ def require_key() -> None:
 
 
 def build_retriever():
+    """Retriever nyata untuk evaluasi. app.build_retriever() mengembalikan (retriever, keterangan)."""
     from app import build_retriever as _b
-    return _b()
+    retriever, info = _b()
+    if retriever is None:
+        sys.exit(f"RAG tidak tersedia: {info}")
+    return retriever
 
 
 def doc_ids_of(result) -> list[str]:

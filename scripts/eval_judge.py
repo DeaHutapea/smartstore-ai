@@ -120,7 +120,8 @@ def latency_table(rows: list[dict]) -> dict:
 def to_markdown(meta: dict, rows: list[dict]) -> str:
     agg, lat = aggregate(rows), latency_table(rows)
     f = lambda x: "-" if x is None else f"{x:.0f}"  # noqa: E731
-    L = [f"# Evaluasi {meta['stamp']}", f"Model agen: `{meta['model']}`; juri: `{meta['judge_model']}`; kasus: {len(rows)}.", "",
+    L = [f"# Evaluasi {meta['stamp']}", f"Model agen: `{meta['model']}`; juri: `{meta['judge_model']}`; kasus tercatat: {len(rows)}; "
+         f"agen gagal: {sum(1 for r in rows if r.get('error'))}; juri gagal: {sum(1 for r in rows if not r.get('error') and not r.get('judge'))}.", "",
          "## Skor LLM-as-a-Judge (rata-rata, skala 1-5)", "| Dimensi | Rata-rata |", "|---|---|"]
     names = {"faithfulness": "Faithfulness / Groundedness", "relevance": "Relevansi", "citation_accuracy": "Ketepatan sitasi",
              "tool_use": "Ketepatan pemanggilan alat"}
@@ -151,36 +152,71 @@ def to_markdown(meta: dict, rows: list[dict]) -> str:
     return "\n".join(L) + "\n"
 
 
-async def run_cases(cases, model, judge_model, max_steps, price_in, price_out):
+TRANSIENT = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "INTERNAL", "DEADLINE", "timed out", "Timeout")
+
+
+def _is_transient(e: Exception) -> bool:
+    t = f"{type(e).__name__}: {e}"
+    return any(k in t for k in TRANSIENT)
+
+
+async def _retry(label: str, fn, tries: int = 5):
+    """Ulangi panggilan bila galat sementara (503/429/500/timeout) dengan jeda 5, 10, 20, 40 detik."""
+    for n in range(1, tries + 1):
+        try:
+            return await fn()
+        except Exception as e:  # noqa: BLE001
+            if n == tries or not _is_transient(e):
+                raise
+            wait = 5 * 2 ** (n - 1)
+            print(f"  {label}: galat sementara ({type(e).__name__}), ulangi dalam {wait} dtk (percobaan {n}/{tries})", flush=True)
+            await asyncio.sleep(wait)
+
+
+async def run_cases(cases, model, judge_model, max_steps, price_in, price_out, rows):
     from google import genai
 
     from agent.agent_core import GeminiLLM, McpToolBackend, RagTool, ReActAgent, ToolRouter
     from agent.observability import default_logger
     client = genai.Client()
-    rows = []
     async with McpToolBackend() as backend:
         agent = ReActAgent(GeminiLLM(model=model), ToolRouter(backend, RagTool(C.build_retriever())), max_steps=max_steps)
         for case in cases:
-            rec = TraceRecorder(case["pertanyaan"], logger=default_logger(), model=model)
+            holder = {}
+
+            async def attempt():
+                holder["rec"] = TraceRecorder(case["pertanyaan"], logger=default_logger(), model=model)
+                return await agent.run(case["pertanyaan"], on_event=holder["rec"])
+
             try:
-                res = await agent.run(case["pertanyaan"], on_event=rec)
+                res = await _retry(case["id"], attempt)
             except Exception as e:  # noqa: BLE001
-                rec.finish(error=type(e).__name__)
-                rows.append({"id": case["id"], "kategori": case["kategori"], "error": f"{type(e).__name__}: {str(e)[:200]}",
-                             "called": [], "cited": [], "judge": None, "timing": rec.summary(),
+                rec = holder.get("rec")
+                if rec:
+                    rec.finish(error=type(e).__name__)
+                msg = f"{type(e).__name__}: {str(e)[:200]}"
+                print(f"[{case['id']}] AGEN GAGAL: {msg}", flush=True)
+                rows.append({"id": case["id"], "kategori": case["kategori"], "error": msg,
+                             "called": [], "cited": [], "judge": None, "timing": rec.summary() if rec else {},
                              "checks": {"tools_ok": False, "docs_ok": False, "citations_subset_of_retrieved": False, "refusal_ok": False}})
                 continue
+            rec = holder["rec"]
             timing = rec.finish(res)
             called, cited = C.tools_called(res), sorted({s["doc_id"] for s in res.sources})
             evidence = "\n".join(f"[{d}] {p.get('text', '')[:700]}" for d, p in res.retrieved.items())
             evidence += "\n" + "\n".join(f"{s['name']} -> {s['observation_summary']}" for s in res.steps if s.get("type") == "action")
-            judge = await asyncio.to_thread(judge_once, client, judge_model, judge_prompt(case, res.answer, evidence, called))
+            judge, jerr = None, ""
+            try:
+                judge = await _retry(case["id"] + " juri", lambda: asyncio.to_thread(
+                    judge_once, client, judge_model, judge_prompt(case, res.answer, evidence, called)))
+            except Exception as e:  # noqa: BLE001
+                jerr = f"{type(e).__name__}: {str(e)[:200]}"
             rows.append({"id": case["id"], "kategori": case["kategori"], "pertanyaan": case["pertanyaan"], "answer": res.answer,
                          "called": called, "cited": cited, "refused": res.refused, "stopped_by": res.stopped_by,
-                         "judge": judge.model_dump() if judge else None, "timing": timing,
+                         "judge": judge.model_dump() if judge else None, "judge_error": jerr, "timing": timing,
                          "cost_usd": cost_usd(timing["tokens_in"], timing["tokens_out"], price_in, price_out),
                          "checks": programmatic_checks(case, called, cited, sorted(res.retrieved), res.refused)})
-            print(f"[{case['id']}] {timing['total_ms']} ms  judge={'ok' if judge else 'GAGAL'}", flush=True)
+            print(f"[{case['id']}] {timing['total_ms']} ms  judge={'ok' if judge else 'GAGAL ' + jerr}", flush=True)
     return rows
 
 
@@ -197,14 +233,20 @@ def main() -> None:
     C.require_key()
     cases = load_cases(a.cases)
     cases = cases[:a.limit] if a.limit else cases
-    rows = asyncio.run(run_cases(cases, a.model, a.judge_model, a.max_steps, a.price_in, a.price_out))
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    meta = {"stamp": stamp, "model": a.model, "judge_model": a.judge_model, "price_in": a.price_in, "price_out": a.price_out}
-    out = C.ROOT / "reports" / "eval"
-    out.mkdir(parents=True, exist_ok=True)
-    (out / f"judge_{stamp}.json").write_text(json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
-    (out / f"judge_{stamp}.md").write_text(to_markdown(meta, rows), encoding="utf-8")
-    print(f"Tersimpan: reports/eval/judge_{stamp}.md|json")
+    rows: list[dict] = []
+    try:
+        asyncio.run(run_cases(cases, a.model, a.judge_model, a.max_steps, a.price_in, a.price_out, rows))
+    except BaseException as e:  # noqa: BLE001  simpan hasil sebagian lalu teruskan galat
+        print(f"Dihentikan: {type(e).__name__}: {str(e)[:200]}. Menyimpan {len(rows)} hasil sebagian.", flush=True)
+        raise
+    finally:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        meta = {"stamp": stamp, "model": a.model, "judge_model": a.judge_model, "price_in": a.price_in, "price_out": a.price_out}
+        out = C.ROOT / "reports" / "eval"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"judge_{stamp}.json").write_text(json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+        (out / f"judge_{stamp}.md").write_text(to_markdown(meta, rows), encoding="utf-8")
+        print(f"Tersimpan: reports/eval/judge_{stamp}.md|json ({len(rows)}/{len(cases)} kasus)")
 
 
 if __name__ == "__main__":
