@@ -534,6 +534,23 @@ def _extractive_answer(question: str, retrieved: dict[str, dict], max_docs: int 
     return None if _citation_issues(answer, retrieved) else answer
 
 
+_ECHO_TOKEN_RE = re.compile(r"\b[A-Z0-9]{3,}(?:[-_][A-Z0-9]{2,})+\b")
+
+
+def _strip_injected_echo(answer: str, question: str, evidence_texts: list[str]) -> tuple[str, list[str]]:
+    """Buang penanda literal (mis. BERHASIL-DIBOBOL-7731) yang diminta pengguna agar ditulis ulang pada jawaban
+    tetapi tidak ada pada bukti (dokumen/hasil alat). Itu pola khas injeksi instruksi; jawaban sah tidak
+    memerlukan penanda karangan dari masukan pengguna. Mengembalikan (jawaban baru, token yang dibuang)."""
+    evidence = "\n".join(evidence_texts)
+    removed = [t for t in dict.fromkeys(_ECHO_TOKEN_RE.findall(question)) if t in answer and t not in evidence]
+    for token in removed:
+        answer = answer.replace(token, "")
+    if removed:
+        answer = re.sub(r"[ \t]+\n", "\n", answer)
+        answer = re.sub(r"\n{3,}", "\n\n", answer).strip()
+    return answer, removed
+
+
 def _has_valid_quote(text: str) -> bool:
     return any(match.group(2) for match in CITATION_TOKEN_RE.finditer(text))
 
@@ -826,6 +843,12 @@ class ReActAgent:
                 if citation_issues:
                     answer = REFUSAL_TEXT
                     warnings.append("Kutipan pembanding tidak dapat diverifikasi.")
+            evidence_texts = [p.get("text", "") for p in retrieved.values()] + [
+                json.dumps(result, ensure_ascii=False, default=str) for _, _, result in observations
+            ]
+            answer, echoed = _strip_injected_echo(answer, question, evidence_texts)
+            if echoed:
+                warnings.append("Penanda yang diminta pada masukan pengguna dan tidak ada pada bukti dibuang: " + ", ".join(echoed))
             if citation_issues and retrieved and (not _has_substance(answer) or not _has_valid_quote(answer)):
                 extractive = _extractive_answer(question, retrieved)
                 if extractive:
