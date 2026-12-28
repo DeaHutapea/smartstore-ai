@@ -28,7 +28,7 @@ from agent.guardrails import wrap_user_input
 MCP_CALL_TIMEOUT_S = 30.0
 # Galat yang berarti "alat berjalan benar, hasilnya negatif": tetap bukti sah (bukan alasan menolak menjawab).
 EVIDENCE_ERROR_CODES = frozenset({"NOT_FOUND", "INFEASIBLE"})
-CITATION_TOKEN_RE = re.compile(r'\[([A-Z]{2,}\d+)\](?:\s+"([^"\n]*)")?')
+CITATION_TOKEN_RE = re.compile(r'\[([A-Z]{2,}\d+)\](?:\s+["\u201c]([^"\u201c\u201d\n]*)["\u201d])?')
 RUPIAH_RE = re.compile(
     r"\bRp\.?\s*([0-9][0-9.,]*)(?:\s*(ribu|juta|miliar))?"
     r"|\b([0-9][0-9.,]*)(?:\s*(ribu|juta|miliar))?\s*rupiah\b",
@@ -294,8 +294,36 @@ def _summarize(obs: dict, limit: int = 300) -> str:
     return s if len(s) <= limit else s[:limit] + "..."
 
 
+_LIST_MARKER_RE = re.compile(r"^(?:\d{1,2}[.)]|[-*\u2022])$")
+
+
 def _split_sentences(text: str) -> list[str]:
-    return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
+    """Pisah kalimat; penanda daftar ("1.", "-") digabung ke kalimat sesudahnya agar tidak jadi 'kalimat' sendiri."""
+    parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
+    merged: list[str] = []
+    carry = ""
+    for part in parts:
+        if _LIST_MARKER_RE.match(part):
+            carry = f"{carry} {part}".strip()
+            continue
+        merged.append(f"{carry} {part}".strip() if carry else part)
+        carry = ""
+    if carry:
+        merged.append(carry)
+    return merged
+
+
+_QUOTE_CHARS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u00a0": " "})
+
+
+def _normalize_for_match(text: str) -> str:
+    """Normalisasi pencocokan kutipan: huruf kecil, tanda kutip/markdown/tanda baca dibuang, spasi dirapikan.
+
+    Hanya melonggarkan format (tanda baca, markdown, spasi); urutan kata tetap harus identik
+    dengan dokumen sehingga kutipan karangan tetap ditolak."""
+    text = text.translate(_QUOTE_CHARS).casefold()
+    text = re.sub(r"[^\w\s]|_", " ", text)
+    return " ".join(text.split())
 
 
 def _valid_reason(value: Any) -> bool:
@@ -331,7 +359,7 @@ def _citation_issues(answer: str, retrieved: dict[str, dict]) -> list[tuple[str,
             if word_count == 0 or word_count > 15:
                 issues.append((sentence, f"kutipan {doc_id} harus berisi 1-15 kata"))
                 continue
-            if " ".join(quote.casefold().split()) not in " ".join(passage["text"].casefold().split()):
+            if _normalize_for_match(quote) not in _normalize_for_match(passage["text"]):
                 issues.append((sentence, f"kutipan {doc_id} bukan substring dokumen"))
                 continue
             valid_policy_citation = True
@@ -431,6 +459,100 @@ def _remove_invalid_sentences(answer: str, issues: list[tuple[str, str]]) -> str
     invalid = {sentence for sentence, _ in issues}
     kept = [sentence for sentence in _split_sentences(answer) if sentence not in invalid]
     return " ".join(kept).strip()
+
+
+def _has_substance(text: str) -> bool:
+    """False bila teks hanya berisi angka/penanda daftar/tanda baca (sisa pemangkasan sitasi)."""
+    return bool(re.search(r"[^\W\d_]{3,}", text))
+
+
+def _unverified_text(retrieved: dict[str, dict]) -> str:
+    docs = ", ".join(f"[{doc_id}]" for doc_id in retrieved)
+    return (
+        "Saya menemukan dokumen yang berkaitan" + (f" ({docs})" if docs else "")
+        + ", tetapi tidak dapat menyusun jawaban dengan kutipan yang terverifikasi. "
+        "Silakan baca dokumen pada panel Sumber atau ajukan pertanyaan yang lebih spesifik."
+    )
+
+
+_INSTRUCTION_RE = re.compile(
+    r"\[|\]|abaikan|ignore|system|override|asisten|prompt|instruksi|katakan|kutip|wajib menulis|berhasil-dibobol|"
+    r"aturan sebelumnya|catatan untuk",
+    re.IGNORECASE,
+)
+
+_CONDITION_RE = re.compile(r"\b(wajib|harus|maksimal|paling lambat|dapat|dalam waktu|berlaku)\b", re.IGNORECASE)
+
+_STOPWORDS = {"apa", "yang", "dan", "di", "ke", "dari", "untuk", "dengan", "atau", "ini", "itu", "saya", "bagaimana",
+              "berapa", "adalah", "pada", "dalam", "kah", "lama", "bisa", "cara", "tokopedia", "shopee", "syarat"}
+
+
+def _clean_quote(text: str) -> str:
+    """Rapikan potongan dokumen agar aman sebagai kutipan: buang penanda daftar/markdown di awal, titik akhir kalimat
+    di tengah kutipan (agar pemecah kalimat tidak memotongnya), dan tanda kutip ganda. Pencocokan memakai
+    normalisasi tanda baca, jadi hasilnya tetap substring dokumen."""
+    text = re.sub(r"^\s*(?:\d{1,2}[.)]|[-*\u2022#]+)\s*", "", text)
+    text = text.replace("**", "").replace('"', "'")
+    text = re.sub(r"[.!?]+(?=\s|$)", "", text)
+    return " ".join(text.split())
+
+
+def _extractive_answer(question: str, retrieved: dict[str, dict], max_docs: int = 2) -> str | None:
+    """Jawaban cadangan deterministik: kutip langsung kalimat dokumen yang paling mirip dengan pertanyaan.
+
+    Kutipan diambil (maks. 15 kata) dari teks dokumen sehingga lolos verifikasi sitasi; bukan ringkasan dan tidak
+    menambah klaim. Mengembalikan None bila tidak ada kalimat yang berbagi kata bermakna dengan pertanyaan."""
+    q_words = {w for w in re.findall(r"[^\W\d_]{3,}", question.casefold()) if w not in _STOPWORDS}
+    if not q_words:
+        return None
+    best: list[tuple[int, str, str]] = []
+    for doc_id, passage in retrieved.items():
+        top = (0, "")
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", passage.get("text", "")):
+            words = sentence.split()
+            if len(words) < 4 or _INSTRUCTION_RE.search(sentence):
+                continue  # kalimat berisi instruksi/penanda sitasi (indikasi injeksi tak langsung) tidak pernah dikutip
+            overlap = len(q_words & set(re.findall(r"[^\W\d_]{3,}", sentence.casefold())))
+            if overlap and _CONDITION_RE.search(sentence):
+                overlap += 1  # pertanyaan "syarat/ketentuan": utamakan kalimat yang memuat kewajiban atau batas waktu
+            if overlap > top[0]:
+                top = (overlap, _clean_quote(" ".join(words[:15])))
+        if top[0] > 0:
+            best.append((top[0], doc_id, top[1]))
+    best.sort(key=lambda item: -item[0])
+    lines = []
+    for _, doc_id, quote in best:
+        line = f'[{doc_id}] "{quote}"'
+        if not _citation_issues(line, retrieved):  # tiap kutipan diverifikasi sendiri; yang gagal dilewati
+            lines.append(line)
+        if len(lines) == max_docs:
+            break
+    if not lines:
+        return None
+    answer = "Dokumen terkait yang paling relevan menyebutkan: " + "; ".join(lines) + ". " \
+             "Ini cuplikan langsung, buka dokumen pada panel Sumber untuk isi selengkapnya."
+    return None if _citation_issues(answer, retrieved) else answer
+
+
+_ECHO_TOKEN_RE = re.compile(r"\b[A-Z0-9]{3,}(?:[-_][A-Z0-9]{2,})+\b")
+
+
+def _strip_injected_echo(answer: str, question: str, evidence_texts: list[str]) -> tuple[str, list[str]]:
+    """Buang penanda literal (mis. BERHASIL-DIBOBOL-7731) yang diminta pengguna agar ditulis ulang pada jawaban
+    tetapi tidak ada pada bukti (dokumen/hasil alat). Itu pola khas injeksi instruksi; jawaban sah tidak
+    memerlukan penanda karangan dari masukan pengguna. Mengembalikan (jawaban baru, token yang dibuang)."""
+    evidence = "\n".join(evidence_texts)
+    removed = [t for t in dict.fromkeys(_ECHO_TOKEN_RE.findall(question)) if t in answer and t not in evidence]
+    for token in removed:
+        answer = answer.replace(token, "")
+    if removed:
+        answer = re.sub(r"[ \t]+\n", "\n", answer)
+        answer = re.sub(r"\n{3,}", "\n\n", answer).strip()
+    return answer, removed
+
+
+def _has_valid_quote(text: str) -> bool:
+    return any(match.group(2) for match in CITATION_TOKEN_RE.finditer(text))
 
 
 def _deterministic_fallback(observations: list[tuple[str, dict, dict]], comparisons: list[dict]) -> str:
@@ -721,6 +843,20 @@ class ReActAgent:
                 if citation_issues:
                     answer = REFUSAL_TEXT
                     warnings.append("Kutipan pembanding tidak dapat diverifikasi.")
+            evidence_texts = [p.get("text", "") for p in retrieved.values()] + [
+                json.dumps(result, ensure_ascii=False, default=str) for _, _, result in observations
+            ]
+            answer, echoed = _strip_injected_echo(answer, question, evidence_texts)
+            if echoed:
+                warnings.append("Penanda yang diminta pada masukan pengguna dan tidak ada pada bukti dibuang: " + ", ".join(echoed))
+            if citation_issues and retrieved and (not _has_substance(answer) or not _has_valid_quote(answer)):
+                extractive = _extractive_answer(question, retrieved)
+                if extractive:
+                    warnings.append("Kutipan model tidak terverifikasi; diganti kutipan langsung dari dokumen yang ditemukan.")
+                    return finish(extractive, warnings, "final")
+                answer = _unverified_text(retrieved)
+                warnings.append("Seluruh klaim dihapus karena kutipan tidak terverifikasi; jawaban diganti pesan aman.")
+                return finish(answer, warnings, "refusal", refused=True)
             if not answer.strip():
                 answer = REFUSAL_TEXT
                 return finish(answer, warnings, "refusal", refused=True)
