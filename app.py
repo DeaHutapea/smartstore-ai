@@ -244,6 +244,16 @@ def friendly_error(exc: BaseException) -> str:
     return "Terjadi kesalahan saat memproses pertanyaan. Silakan coba lagi."
 
 
+def llm_rejection(exc: BaseException) -> str | None:
+    """Keterangan singkat bila galat berarti kunci/model ditolak API (bukan galat sementara); selain itu None."""
+    low = str(exc).lower()
+    if "api key" in low or "api_key" in low or "permission" in low or "401" in low or "403" in low or "unauthenticated" in low:
+        return "kunci API ditolak"
+    if "404" in low or "not_found" in low or "not found" in low:
+        return "model tidak tersedia untuk akun ini"
+    return None
+
+
 class MissingApiKey(RuntimeError):
     pass
 
@@ -262,6 +272,7 @@ class AppState:
         self.mcp_detail = "belum terhubung"
         self.mcp_ok = False
         self.needs_reconnect = False
+        self.llm_error: str | None = None   # diisi bila panggilan Gemini terakhir ditolak (kunci/model); dikosongkan saat berhasil
         self._lock = asyncio.Lock()
 
     def conn(self) -> dict:
@@ -269,7 +280,8 @@ class AppState:
         return {
             "mcp_ok": self.mcp_ok, "mcp_detail": self.mcp_detail,
             "rag_ok": self.retriever is not None, "rag_detail": self.rag_detail,
-            "llm_ok": key, "llm_detail": f"model: {self.model}" if key else "GEMINI_API_KEY belum diset",
+            "llm_ok": key and not self.llm_error,
+            "llm_detail": (f"ditolak: {self.llm_error}" if self.llm_error else f"model: {self.model}") if key else "GEMINI_API_KEY belum diset",
         }
 
     async def _close_backend(self) -> None:
@@ -387,6 +399,7 @@ async def chat_turn(state: AppState, message: str, ctx: list[dict], tracker: Too
                 raise
             print("[app] agen gagal:", type(e).__name__, redact(e)[:300], file=sys.stderr)
             recorder.finish(error=type(e).__name__)
+            state.llm_error = llm_rejection(e)
             yield {"phase": "error", "error": friendly_error(e), "steps": steps}
             return
         for partial in chunk_answer(result.answer):
@@ -394,6 +407,7 @@ async def chat_turn(state: AppState, message: str, ctx: list[dict], tracker: Too
             if stream_delay:
                 await asyncio.sleep(stream_delay)
         timing = recorder.finish(result)
+        state.llm_error = None
         yield {"phase": "done", "result": result, "steps": steps, "timing": timing}
     finally:
         tracker.settle()

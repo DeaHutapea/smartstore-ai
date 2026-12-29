@@ -156,10 +156,9 @@ def test_script_tag_in_trace_is_escaped():
     assert "<script" not in out and "</script" not in out and "&lt;script&gt;" in out
 
 
-# Temuan T2: indikator model bahasa tetap hijau setelah API menolak (belum diperbaiki)
+# Temuan T2 (diperbaiki 29 Des 2026): indikator model bahasa menjadi merah setelah API menolak, hijau lagi setelah berhasil
 
 
-@pytest.mark.xfail(strict=True, reason="T2: panel Model bahasa hanya mencerminkan konfigurasi, bukan hasil panggilan terakhir")
 def test_llm_status_turns_red_after_api_rejection():
     def rejected(history):
         raise RuntimeError("403 PERMISSION_DENIED API key not valid")
@@ -168,3 +167,21 @@ def test_llm_status_turns_red_after_api_rejection():
     events, _ = collect(state, "halo")
     assert events[-1]["phase"] == "error"
     assert state.conn()["llm_ok"] is False
+
+def test_llm_status_recovers_after_successful_turn_and_ignores_transient_errors():
+    def rejected(history):
+        raise RuntimeError("403 PERMISSION_DENIED API key not valid")
+
+    state, _ = make_state([rejected])
+    collect(state, "halo")
+    assert state.conn()["llm_ok"] is False and "ditolak" in state.conn()["llm_detail"]
+    state2, _ = make_state(OK_ANSWER)
+    collect(state2, "Cek stok Laptop")
+    assert state2.conn()["llm_ok"] is True
+
+    def busy(history):
+        raise RuntimeError("503 UNAVAILABLE model overloaded")
+
+    state3, _ = make_state([busy])
+    collect(state3, "halo")
+    assert state3.conn()["llm_ok"] is True  # galat sementara tidak menandai kunci ditolak
